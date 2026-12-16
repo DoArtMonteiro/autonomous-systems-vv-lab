@@ -97,7 +97,7 @@ def normalise(path, environ=None):
     if os.name == "nt":
         path = os.path.realpath(path)
     path = ntpath.normpath(ntpath.abspath(path))
-    if path.startswith("\\\\?\\"):
+    if path.startswith(("\\\\?\\", "\\\\.\\")):  # ntpath keeps the device prefix off Windows, realpath drops it on Windows
         path = path[4:]
     drive, rest = ntpath.splitdrive(path)
     parts = [p.rstrip(" .") for p in rest.split("\\")]
@@ -157,7 +157,10 @@ def documents_folders():
     if known:
         found.append(known)
     if os.environ.get("USERPROFILE"):
-        found.append(os.path.join(os.environ["USERPROFILE"], "Documents"))
+        profile = os.environ["USERPROFILE"]
+        # A Windows profile path (drive letter or UNC) is joined the Windows way on any host.
+        windows_style = re.match(r"[A-Za-z]:|\\\\", profile) is not None
+        found.append((ntpath if windows_style else os.path).join(profile, "Documents"))
     if not found:
         raise IsolationError("no Documents folder is known (no known folder, no USERPROFILE): the research library cannot be protected")
     return list(dict.fromkeys(found))

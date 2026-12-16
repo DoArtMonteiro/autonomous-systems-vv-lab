@@ -12,6 +12,7 @@ from __future__ import annotations
 import ast
 import json
 import os
+import ntpath
 import re
 import shutil
 import sys
@@ -319,16 +320,16 @@ def fake_godot_scratch(name: str) -> str:
 
 def godot_plan(environ=None, appdata=ROAM, local=LOCAL, **kw):
     return gl.plan_godot([GODOT, "--headless", "--path", "x"], environ if environ is not None else {"PATH": "p"}, appdata, local,
-                         make_scratch=fake_godot_scratch, **kw)
+                         windows=True, make_scratch=fake_godot_scratch, **kw)
 
 
 class GodotLaunch(unittest.TestCase):
-    def test_the_child_gets_scratch_user_data_and_cache_folders_and_a_token(self):
+    def test_the_child_gets_scratch_user_data_and_cache_folders(self):
         p = godot_plan({"PATH": "p", "APPDATA": ROAM, "LOCALAPPDATA": LOCAL})
         root = fake_godot_scratch("TOKEN_DIR")
         self.assertEqual(p.root, root)
-        self.assertEqual(p.env["APPDATA"], os.path.join(root, "appdata"))
-        self.assertEqual(p.env["LOCALAPPDATA"], os.path.join(root, "localappdata"))
+        self.assertEqual(p.env["APPDATA"], ntpath.join(root, "appdata"))
+        self.assertEqual(p.env["LOCALAPPDATA"], ntpath.join(root, "localappdata"))
         self.assertEqual(p.user_dir, rf"{p.env['APPDATA']}\VV Lab Cinematic")
         self.assertEqual(p.dev_user_dir, rf"{p.env['APPDATA']}\VV Lab Cinematic Dev")
         self.assertEqual(p.env["PATH"], "p")
@@ -351,30 +352,30 @@ class GodotLaunch(unittest.TestCase):
         for value in hostile:
             with self.subTest(scratch=value):
                 with self.assertRaises(sl.IsolationError):
-                    gl.plan_godot([GODOT], {}, ROAM, LOCAL, make_scratch=lambda name, v=value: v)
+                    gl.plan_godot([GODOT], {}, ROAM, LOCAL, windows=True, make_scratch=lambda name, v=value: v)
 
     def test_the_real_profile_roots_are_refused_as_scratch(self):
         # A token directory that is the real profile root, or whose children would be, is refused.
         for root in (ROAM, LOCAL):
             with self.subTest(root=root):
                 with self.assertRaises(sl.IsolationError):
-                    gl.plan_godot([GODOT], {}, ROAM, LOCAL, make_scratch=lambda name, r=root: r)
+                    gl.plan_godot([GODOT], {}, ROAM, LOCAL, windows=True, make_scratch=lambda name, r=root: r)
         with self.assertRaises(sl.IsolationError):  # a root whose appdata child is the real APPDATA
-            gl.plan_godot([GODOT], {}, rf"{fake_godot_scratch('TOKEN_DIR')}\appdata", LOCAL, make_scratch=fake_godot_scratch)
+            gl.plan_godot([GODOT], {}, rf"{fake_godot_scratch('TOKEN_DIR')}\appdata", LOCAL, windows=True, make_scratch=fake_godot_scratch)
 
     def test_a_token_directory_nested_in_the_installed_data_is_refused(self):
         with self.assertRaises(sl.IsolationError):
-            gl.plan_godot([GODOT], {}, ROAM, LOCAL, make_scratch=lambda name: rf"{ROAM}\VV Lab Cinematic\x")
+            gl.plan_godot([GODOT], {}, ROAM, LOCAL, windows=True, make_scratch=lambda name: rf"{ROAM}\VV Lab Cinematic\x")
 
     def test_neighbouring_scratch_names_are_accepted(self):
-        p = gl.plan_godot([GODOT], {}, ROAM, LOCAL, make_scratch=lambda name: rf"{ROAM}\VV Lab Cinematic.scratch\{name}")
+        p = gl.plan_godot([GODOT], {}, ROAM, LOCAL, windows=True, make_scratch=lambda name: rf"{ROAM}\VV Lab Cinematic.scratch\{name}")
         self.assertTrue(p.user_dir.endswith("VV Lab Cinematic"))
 
     def test_missing_or_empty_inputs_refuse(self):
         with self.assertRaises(sl.IsolationError):
-            gl.plan_godot([GODOT], {}, "", LOCAL, make_scratch=fake_godot_scratch)
+            gl.plan_godot([GODOT], {}, "", LOCAL, windows=True, make_scratch=fake_godot_scratch)
         with self.assertRaises(sl.IsolationError):
-            gl.plan_godot([], {}, ROAM, LOCAL, make_scratch=fake_godot_scratch)
+            gl.plan_godot([], {}, ROAM, LOCAL, windows=True, make_scratch=fake_godot_scratch)
 
     def test_the_run_and_popen_wrappers_use_only_the_plan(self):
         tree = ast.parse((STUDIO_TESTS / "godot_launch.py").read_text(encoding="utf-8"))
@@ -578,7 +579,7 @@ class ScratchRemoval(unittest.TestCase):
         root = tempfile.mkdtemp(prefix="vv-test-godot-")
         try:
             with self.assertRaises(sl.IsolationError):
-                gl.plan_godot([GODOT], {}, os.path.join(root, "appdata"), LOCAL, make_scratch=lambda name: root)
+                gl.plan_godot([GODOT], {}, os.path.join(root, "appdata"), LOCAL, windows=True, make_scratch=lambda name: root)
             self.assertFalse(os.path.exists(root))
         finally:
             shutil.rmtree(root, ignore_errors=True)
@@ -637,31 +638,27 @@ class StopRemovesEveryScratchFolder(unittest.TestCase):
                 shutil.rmtree(f, ignore_errors=True)
 
 class GodotOffWindows(unittest.TestCase):
-    def shim(self, environ):
-        from types import SimpleNamespace
-
-        return SimpleNamespace(name="posix", environ=environ, path=os.path)
-
     def test_real_roots_use_the_xdg_folders_or_the_home_defaults(self):
-        from unittest import mock
-
-        with mock.patch.object(gl, "os", self.shim({})):
-            home = os.path.expanduser("~")
-            self.assertEqual(gl.real_roots(), (os.path.join(home, ".local", "share"), os.path.join(home, ".cache")))
-        with mock.patch.object(gl, "os", self.shim({"XDG_DATA_HOME": "/x/data", "XDG_CACHE_HOME": "/x/cache"})):
-            self.assertEqual(gl.real_roots(), ("/x/data", "/x/cache"))
+        self.assertEqual(gl.real_roots({}, windows=False, home="/home/u"),
+                         ("/home/u/.local/share", "/home/u/.cache"))
+        self.assertEqual(gl.real_roots({"XDG_DATA_HOME": "/x/data", "XDG_CACHE_HOME": "/x/cache"}, windows=False),
+                         ("/x/data", "/x/cache"))
 
     def test_the_plan_redirects_the_xdg_folders_and_refuses_the_real_installed_one(self):
-        from unittest import mock
+        def plan(root):
+            return gl.plan_godot([GODOT], {}, "/home/u/.local/share", "/home/u/.cache",
+                                 make_scratch=lambda _: root, windows=False)
 
-        with mock.patch.object(gl, "os", self.shim({})):
-            p = gl.plan_godot([GODOT], {}, "/home/u/.local/share", "/home/u/.cache", make_scratch=lambda name: "/scratch/token")
-            self.assertEqual(set(p.scratch), {"APPDATA", "LOCALAPPDATA", *gl.POSIX_REDIRECTS})
-            self.assertEqual(sl.normalise(p.env["XDG_DATA_HOME"]), sl.normalise("/scratch/token/xdg_data_home"))
-            self.assertEqual(sl.normalise(p.user_dir), sl.normalise("/scratch/token/xdg_data_home/VV Lab Cinematic"))
-            for hostile in ("/home/u/.local/share/VV Lab Cinematic", "/home/u/.local/share", "/home/u/.cache"):
-                with self.assertRaises(sl.IsolationError):
-                    gl.plan_godot([GODOT], {}, "/home/u/.local/share", "/home/u/.cache", make_scratch=lambda name, h=hostile: h)
+        p = plan("/scratch/token")
+        self.assertEqual(p.env[sl.ENV_LAUNCH], "/scratch/token/launch.json")
+        self.assertIn("/home/u/.local/share/VV Lab Cinematic Dev", p.token["protected"])
+        self.assertEqual(set(p.scratch), {"APPDATA", "LOCALAPPDATA", *gl.POSIX_REDIRECTS})
+        self.assertEqual(p.user_dir, "/scratch/token/xdg_data_home/VV Lab Cinematic")
+        for root in ("/home/u/.local/share/VV Lab Cinematic", "/home/u/.local/share/VV Lab Cinematic Dev",
+                     "/home/u/.local/share", "/home/u/.cache"):
+            with self.subTest(root=root), self.assertRaises(sl.IsolationError):
+                plan(root)
+
 
 class NetworkPathsAndDocuments(unittest.TestCase):
     def test_network_paths_are_refused_in_every_spelling(self):
@@ -755,9 +752,16 @@ class NetworkPathsAndDocuments(unittest.TestCase):
     def test_the_documents_guess_from_the_user_profile_is_always_included(self):
         from unittest import mock
 
-        with mock.patch.dict("os.environ", {"USERPROFILE": r"C:\FakeUser"}):
-            self.assertIn(r"C:\FakeUser\Documents", sl.documents_folders())
-        self.assertEqual(len(sl.documents_folders()), len(set(sl.documents_folders())))
+        profiles = (
+            (r"C:\FakeUser", ntpath.join(r"C:\FakeUser", "Documents")),
+            ("/home/u", os.path.join("/home/u", "Documents")),
+        )
+        for profile, documents in profiles:
+            for known in (None, documents):
+                with self.subTest(profile=profile, known=known), mock.patch.dict(os.environ, {"USERPROFILE": profile}), mock.patch.object(sl, "known_documents_folder", return_value=known):
+                    folders = sl.documents_folders()
+                    self.assertIn(documents, folders)
+                    self.assertEqual(len(folders), len(set(folders)))
 
     def test_the_default_launch_uses_the_known_folder_helper(self):
         text = (STUDIO_TESTS / "studio_launch.py").read_text(encoding="utf-8")

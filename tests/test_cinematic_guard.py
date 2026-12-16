@@ -150,13 +150,15 @@ class GuardDecisionInGodot(unittest.TestCase):
             decoy.mkdir(parents=True)
 
             def token(**over):
-                body = {"nonce": "abc", "token_dir": str(token_dir), "paths": {}, "protected": [r"C:\FakeUser\AppData\Roaming\VV Lab Cinematic"]}
+                body = {"nonce": "abc", "token_dir": str(token_dir), "paths": {}, "protected": [str(Path(d) / "installed" / "VV Lab Cinematic")]}
                 body.update(over)
-                path = Path(d) / f"t{len(list(Path(d).glob('t*.json')))}.json"
+                path = token_dir / f"t{len(list(token_dir.glob('t*.json')))}.json"
                 path.write_text(json.dumps(body), encoding="utf-8")
                 return str(path)
 
             good = token()
+            misplaced = Path(d) / "misplaced.json"
+            misplaced.write_bytes(Path(good).read_bytes())
             bad_json = Path(d) / "broken.json"
             bad_json.write_text("not json", encoding="utf-8")
             dev, rel = "VV Lab Cinematic Dev", "VV Lab Cinematic"
@@ -176,13 +178,18 @@ class GuardDecisionInGodot(unittest.TestCase):
                 {"name": dev, "token": good, "nonce": "abc", "user": str(user).upper()},  # 12: case differences are not an escape
                 {"name": dev, "token": good, "nonce": "abc", "user": str(token_dir) + "-other"},  # 13: sibling with the same prefix
                 {"name": dev, "token": token(protected="x"), "nonce": "abc", "user": str(user)},  # 14: protected list malformed
+                {"name": dev, "token": str(misplaced), "nonce": "abc", "user": str(user)},
+                {"name": dev, "token": good, "nonce": "abc", "user": str(token_dir / ".." / "elsewhere")},
+                {"name": dev, "token": token(protected=[]), "nonce": "abc", "user": str(user)},
             ]
             out = self.decide(cases)
         self.assertEqual(out[0], "")
         self.assertEqual(out[1], "")
         for i in range(2, 12):
             self.assertNotEqual(out[i], "", f"case {i} was allowed")
-        self.assertEqual(out[12], "")
+        self.assertEqual(out[12] == "", os.name == "nt")
+        for i in range(15, 18):
+            self.assertNotEqual(out[i], "", f"case {i} was allowed")
         self.assertNotEqual(out[13], "")
         self.assertNotEqual(out[14], "")
 

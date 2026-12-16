@@ -56,15 +56,19 @@ static func decide(app_name: String, token_path: String, nonce: String, user_dir
 	var dir := _norm(str(token.get("token_dir", "")))
 	if dir == "":
 		return "the launch token has no folder"
+	if _norm(token_path.get_base_dir()) != dir:
+		return "the launch token is outside its declared folder"
 	var user := _norm(user_dir)
 	if user == "" or not _under(user, dir):
 		return "the user data folder " + user + " is outside the token folder"
-	var protected = token.get("protected", [])
-	if typeof(protected) != TYPE_ARRAY:
+	var protected = token.get("protected")
+	if typeof(protected) != TYPE_ARRAY or protected.is_empty():
 		return "the launch token lists no protected folders"
 	for p in protected:
 		var root := _norm(str(p))
-		if root != "" and (_under(user, root) or _under(root, user)):
+		if root == "":
+			return "the launch token contains an invalid protected folder"
+		if _under(user, root) or _under(root, user):
 			return "the user data folder " + user + " is in or contains installed data " + root
 	return ""
 
@@ -77,7 +81,10 @@ static func _norm(path: String) -> String:
 		return ""  # a network path is never a token folder
 	while p.length() > 1 and p.ends_with("/"):
 		p = p.substr(0, p.length() - 1)
-	return p.to_lower()
+	if not p.is_absolute_path():
+		return ""
+	p = p.simplify_path()
+	return p.to_lower() if OS.get_name() == "Windows" else p
 
 
 static func _under(path: String, root: String) -> bool:

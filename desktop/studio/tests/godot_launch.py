@@ -35,6 +35,7 @@ starts Godot by another route. That lint guards against accidents, not adversari
 import json
 import ntpath
 import os
+import posixpath
 import secrets
 import subprocess
 import tempfile
@@ -65,15 +66,30 @@ class GodotPlan:
         return self.user_dirs[CINEMATIC_DEV_NAME]
 
 
-def protected_godot_roots(appdata, local_appdata, app_names=(CINEMATIC_APP_NAME,)):
+def _path_rules(windows):
+    if windows is None:
+        windows = os.name == "nt"
+    return ntpath if windows else posixpath
+
+
+def _canonical(path, rules):
+    if rules is ntpath:
+        return sl.normalise(path)
+    if os.name == "posix":
+        return posixpath.realpath(path)
+    return posixpath.normpath(path)
+
+
+def protected_godot_roots(appdata, local_appdata, app_names=(CINEMATIC_APP_NAME,), windows=None):
     """The user data and cache folders of the installed Cinematic module."""
+    join = _path_rules(windows).join
     roots = []
     for name in app_names:
-        roots += [ntpath.join(appdata, name), ntpath.join(local_appdata, name)]
+        roots += [join(appdata, name), join(local_appdata, name)]
     return roots
 
 
-def plan_godot(argv, environ, appdata, local_appdata, *, make_scratch=None, app_names=APP_NAMES):
+def plan_godot(argv, environ, appdata, local_appdata, *, make_scratch=None, app_names=APP_NAMES, windows=None):
     """Decides how to start Godot with `argv`, or raises sl.IsolationError. `appdata` and `local_appdata`
     are the real folders of this user, from which the installed module's folders are derived."""
     if not appdata or not local_appdata:
@@ -85,24 +101,24 @@ def plan_godot(argv, environ, appdata, local_appdata, *, make_scratch=None, app_
         root = make_scratch("TOKEN_DIR") if make_scratch else tempfile.mkdtemp(prefix="vv-godot-")
         created.append(root)
         env = dict(environ)
-        names = ("APPDATA", "LOCALAPPDATA") + (POSIX_REDIRECTS if os.name != "nt" else ())
-        scratch = {name: os.path.join(root, name.lower()) for name in names}
+        rules = _path_rules(windows)
+        win = rules is ntpath
+        names = ("APPDATA", "LOCALAPPDATA") + (() if win else POSIX_REDIRECTS)
+        scratch = {name: rules.join(root, name.lower()) for name in names}
         env.update(scratch)
-        # The installed module's folders, under the name it ships with, and the same names under the
-        # development name (a scratch folder is never meant to be in either).
-        roots = protected_godot_roots(appdata, local_appdata, (CINEMATIC_APP_NAME,))
-        # Where Godot keeps user data and cache: APPDATA and LOCALAPPDATA on Windows, the XDG folders elsewhere.
-        data_var, cache_var = ("APPDATA", "LOCALAPPDATA") if os.name == "nt" else ("XDG_DATA_HOME", "XDG_CACHE_HOME")
-        user_dirs = {}
-        for name in app_names:
-            user = ntpath.join(env[data_var], name)
-            user_dirs[name] = user
-            for folder in (user, ntpath.join(env[cache_var], name), env[data_var], env[cache_var], root):
-                if any(sl.is_under(folder, r) for r in roots) or sl.normalise(folder) in (sl.normalise(appdata), sl.normalise(local_appdata)):
-                    raise sl.IsolationError(f"Godot's user folder would resolve to {folder}, the installed module's data or the real profile root")
+        data_var, cache_var = ("APPDATA", "LOCALAPPDATA") if win else ("XDG_DATA_HOME", "XDG_CACHE_HOME")
+        user_dirs = {name: rules.join(env[data_var], name) for name in app_names}
+        protected = protected_godot_roots(appdata, local_appdata, APP_NAMES, win)
+        roots = [_canonical(folder, rules) for folder in protected]
+        profile_roots = {_canonical(folder, rules) for folder in (appdata, local_appdata)}
+        cache_dirs = [rules.join(env[cache_var], name) for name in app_names]
+        for folder in (root, *scratch.values(), *user_dirs.values(), *cache_dirs):
+            path = _canonical(folder, rules)
+            if path in profile_roots or any(path == r or path.startswith(r + rules.sep) for r in roots):
+                raise sl.IsolationError(f"Godot's folder {folder} resolves to installed data or a real profile root")
         token = {"nonce": secrets.token_hex(16), "token_dir": root, "paths": dict(scratch),
-                 "protected": protected_godot_roots(appdata, local_appdata, app_names)}
-        env[sl.ENV_LAUNCH] = os.path.join(root, sl.TOKEN_FILE)
+                 "protected": protected}
+        env[sl.ENV_LAUNCH] = rules.join(root, sl.TOKEN_FILE)
         env[sl.ENV_NONCE] = token["nonce"]
         return GodotPlan(list(argv), env, scratch, user_dirs, root, token)
     except BaseException:
@@ -120,15 +136,15 @@ def write_token(plan):
         f.write("\n")
 
 
-def real_roots(environ=None):
+def real_roots(environ=None, windows=None, home=None):
     """The real user data and cache roots: APPDATA and LOCALAPPDATA on Windows; off Windows the XDG data
     and cache folders, or their defaults under the home folder."""
     environ = os.environ if environ is None else environ
-    if os.name == "nt":
+    if _path_rules(windows) is ntpath:
         return environ.get("APPDATA", ""), environ.get("LOCALAPPDATA", "")
-    home = os.path.expanduser("~")
-    return (environ.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share"),
-            environ.get("XDG_CACHE_HOME") or os.path.join(home, ".cache"))
+    home = home or environ.get("HOME") or os.path.expanduser("~")
+    return (environ.get("XDG_DATA_HOME") or posixpath.join(home, ".local", "share"),
+            environ.get("XDG_CACHE_HOME") or posixpath.join(home, ".cache"))
 
 
 def _plan(argv, kw):
