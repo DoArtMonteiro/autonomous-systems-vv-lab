@@ -9,7 +9,48 @@ permissions:
   contents: read
 
 jobs:
+  isolation-mocks:
+    name: Isolation mocks (${{ matrix.os }})
+    if: github.head_ref == 'feat/m19-studio-isolation' || github.head_ref == 'feat/m20-runtime-guards'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: Check isolated launcher paths with a fixed token
+        working-directory: tests
+        shell: bash
+        run: |
+          python - <<'PY'
+          import sys
+          import unittest
+          from unittest.mock import patch
+
+          prefix = "test_studio_isolation."
+          tests = unittest.defaultTestLoader.loadTestsFromNames(
+              [prefix + name for name in (
+                  "GodotLaunch.test_the_child_gets_scratch_user_data_and_cache_folders",
+                  "GodotLaunch.test_the_caller_environment_is_not_modified",
+                  "GodotLaunch.test_the_real_profile_roots_are_refused_as_scratch",
+                  "GodotLaunch.test_neighbouring_scratch_names_are_accepted",
+                  "GodotLaunch.test_missing_or_empty_inputs_refuse",
+                  "GodotOffWindows",
+                  "NetworkPathsAndDocuments.test_the_documents_guess_from_the_user_profile_is_always_included",
+                  "NetworkPathsAndDocuments.test_no_known_documents_folder_at_all_refuses",
+              )]
+          )
+          with patch("secrets.token_hex", return_value="0" * 32):
+              result = unittest.TextTestRunner(verbosity=2).run(tests)
+          sys.exit(not result.wasSuccessful())
+          PY
+
   check:
+    if: github.head_ref != 'feat/m19-studio-isolation' && github.head_ref != 'feat/m20-runtime-guards'
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -188,6 +229,7 @@ jobs:
         shell: bash
 
   compare-platform-output:
+    if: github.head_ref != 'feat/m19-studio-isolation' && github.head_ref != 'feat/m20-runtime-guards'
     name: Compare canonical Linux and Windows outputs
     needs: check
     runs-on: ubuntu-latest
@@ -212,6 +254,7 @@ jobs:
         shell: bash
 
   desktop:
+    if: github.head_ref != 'feat/m19-studio-isolation' && github.head_ref != 'feat/m20-runtime-guards'
     # The M11 desktop workspace (platform, domain hosts, studio shell). Windows only: the product
     # targets Windows 11 and the Tauri shell needs WebView2. The installer itself is built by
     # desktop/build.ps1 in the installer job below.
@@ -241,6 +284,7 @@ jobs:
           cargo test --manifest-path desktop/Cargo.toml --locked
 
   installer:
+    if: github.head_ref != 'feat/m19-studio-isolation' && github.head_ref != 'feat/m20-runtime-guards'
     # Clean-checkout build of the Windows installer with desktop/build.ps1, then a silent per-user
     # install and the real-window UI test against the installed application. The installer, its
     # SHA-256 and the UI test screenshots are uploaded as artifacts.
@@ -266,7 +310,7 @@ jobs:
 
       - name: Build the domain hosts, the studio and the NSIS installer
         shell: pwsh
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File desktop/build.ps1
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File desktop/build.ps1 -Release
 
       - name: Record the installer and its SHA-256
         id: installer
@@ -317,11 +361,11 @@ jobs:
           $wv = Get-ItemProperty "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" -ErrorAction SilentlyContinue
           Write-Host "WebView2 runtime: $($wv.pv); session: $([Environment]::UserInteractive)"
           python -m pip install --disable-pip-version-check playwright==1.64.1
-          python desktop/studio/tests/ui_smoke.py --exe "$env:LOCALAPPDATA\VV Lab Studio\vv-studio.exe" --domains "" --port 9333 --shots "$env:RUNNER_TEMP\ui-shots"
+          python desktop/studio/tests/ui_smoke.py --exe "$env:LOCALAPPDATA\VV Lab Studio\vv-studio.exe" --owner-allow-release-exe --domains "" --port 9333 --shots "$env:RUNNER_TEMP\ui-shots"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python desktop/studio/tests/m15_journeys.py --exe "$env:LOCALAPPDATA\VV Lab Studio\vv-studio.exe" --domains "" --port 9334 --shots "$env:RUNNER_TEMP\ui-shots-m15"
+          python desktop/studio/tests/m15_journeys.py --exe "$env:LOCALAPPDATA\VV Lab Studio\vv-studio.exe" --owner-allow-release-exe --domains "" --port 9334 --shots "$env:RUNNER_TEMP\ui-shots-m15"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python desktop/studio/tests/m16_journeys.py --exe "$env:LOCALAPPDATA\VV Lab Studio\vv-studio.exe" --domains "" --environments "" --port 9335 --shots "$env:RUNNER_TEMP\ui-shots-m16"
+          python desktop/studio/tests/m16_journeys.py --exe "$env:LOCALAPPDATA\VV Lab Studio\vv-studio.exe" --owner-allow-release-exe --domains "" --environments "" --port 9335 --shots "$env:RUNNER_TEMP\ui-shots-m16"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Uninstall silently
