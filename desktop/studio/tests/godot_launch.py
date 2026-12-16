@@ -23,6 +23,7 @@ starts Godot by another route. That lint guards against accidents, not adversari
 
 import ntpath
 import os
+import posixpath
 import subprocess
 import tempfile
 
@@ -45,17 +46,29 @@ class GodotPlan:
         return self.user_dirs[CINEMATIC_APP_NAME]
 
 
-def protected_godot_roots(appdata, local_appdata, app_names=APP_NAMES):
+def is_windows(windows=None):
+    """The platform the paths and variables follow. Injectable so that the Windows rules are tested on
+    any host and the POSIX ones on Windows; by default the host's own."""
+    return os.name == "nt" if windows is None else bool(windows)
+
+
+def protected_godot_roots(appdata, local_appdata, app_names=APP_NAMES, windows=None):
     """The user data and cache folders of the installed Cinematic module."""
+    join = ntpath.join if is_windows(windows) else posixpath.join
     roots = []
     for name in app_names:
-        roots += [ntpath.join(appdata, name), ntpath.join(local_appdata, name)]
+        roots += [join(appdata, name), join(local_appdata, name)]
     return roots
 
 
-def plan_godot(argv, environ, appdata, local_appdata, *, make_scratch=None, app_names=APP_NAMES):
+def plan_godot(argv, environ, appdata, local_appdata, *, make_scratch=None, app_names=APP_NAMES, windows=None):
     """Decides how to start Godot with `argv`, or raises sl.IsolationError. `appdata` and `local_appdata`
-    are the real folders of this user, from which the installed module's folders are derived."""
+    are the real folders of this user, from which the installed module's folders are derived. `windows`
+    selects the Windows rules (APPDATA, LOCALAPPDATA, ntpath) or the POSIX ones (XDG folders and HOME,
+    posixpath); the default is the host's. Path comparison is case-insensitive on both, which can only
+    refuse more."""
+    win = is_windows(windows)
+    join = ntpath.join if win else posixpath.join
     if not appdata or not local_appdata:
         raise sl.IsolationError("APPDATA and LOCALAPPDATA must be known to check a Godot launch")
     if not argv:
@@ -65,18 +78,18 @@ def plan_godot(argv, environ, appdata, local_appdata, *, make_scratch=None, app_
     try:
         env = dict(environ)
         scratch = {}
-        for name in ("APPDATA", "LOCALAPPDATA") + (POSIX_REDIRECTS if os.name != "nt" else ()):
+        for name in ("APPDATA", "LOCALAPPDATA") + (() if win else POSIX_REDIRECTS):
             scratch[name] = make(name)
             created.append(scratch[name])
             env[name] = scratch[name]
-        roots = protected_godot_roots(appdata, local_appdata, app_names)
+        roots = protected_godot_roots(appdata, local_appdata, app_names, win)
         # Where Godot keeps user data and cache: APPDATA and LOCALAPPDATA on Windows, the XDG folders elsewhere.
-        data_var, cache_var = ("APPDATA", "LOCALAPPDATA") if os.name == "nt" else ("XDG_DATA_HOME", "XDG_CACHE_HOME")
+        data_var, cache_var = ("APPDATA", "LOCALAPPDATA") if win else ("XDG_DATA_HOME", "XDG_CACHE_HOME")
         user_dirs = {}
         for name in app_names:
-            user = ntpath.join(env[data_var], name)
+            user = join(env[data_var], name)
             user_dirs[name] = user
-            for folder in (user, ntpath.join(env[cache_var], name), env[data_var], env[cache_var]):
+            for folder in (user, join(env[cache_var], name), env[data_var], env[cache_var]):
                 if any(sl.is_under(folder, r) for r in roots) or sl.normalise(folder) in (sl.normalise(appdata), sl.normalise(local_appdata)):
                     raise sl.IsolationError(f"Godot's user folder would resolve to {folder}, the installed module's data or the real profile root")
         return GodotPlan(list(argv), env, scratch, user_dirs)
@@ -86,15 +99,15 @@ def plan_godot(argv, environ, appdata, local_appdata, *, make_scratch=None, app_
         raise
 
 
-def real_roots(environ=None):
+def real_roots(environ=None, windows=None, home=None):
     """The real user data and cache roots: APPDATA and LOCALAPPDATA on Windows; off Windows the XDG data
     and cache folders, or their defaults under the home folder."""
     environ = os.environ if environ is None else environ
-    if os.name == "nt":
+    if is_windows(windows):
         return environ.get("APPDATA", ""), environ.get("LOCALAPPDATA", "")
-    home = os.path.expanduser("~")
-    return (environ.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share"),
-            environ.get("XDG_CACHE_HOME") or os.path.join(home, ".cache"))
+    home = home or os.path.expanduser("~")
+    return (environ.get("XDG_DATA_HOME") or posixpath.join(home, ".local", "share"),
+            environ.get("XDG_CACHE_HOME") or posixpath.join(home, ".cache"))
 
 
 def _plan(argv, kw):
