@@ -306,6 +306,33 @@ pub fn evaluate(
         return Decision::Release;
     }
     let file = env.get(ENV_LAUNCH).cloned();
+    if let Some(f) = &file {
+        let path = std::path::Path::new(f);
+        if !path.is_absolute() || path.file_name() != Some(std::ffi::OsStr::new("launch.json")) {
+            return Decision::Refused("invalid launch token path".into());
+        }
+        let Some(dir) = path.parent().and_then(|p| p.to_str()) else {
+            return Decision::Refused("missing token directory".into());
+        };
+        // Validate the location independently of the untrusted file contents.
+        let location = Token {
+            token_dir: dir.into(),
+            nonce: env.get(ENV_NONCE).cloned().unwrap_or_default(),
+            paths: env.clone(),
+        };
+        if let Decision::Refused(reason) = decide(identifier, env, Ok(location), known, &real_canon)
+        {
+            return Decision::Refused(reason);
+        }
+        match std::fs::symlink_metadata(path) {
+            Ok(m) if m.is_file() && m.len() <= 65536 => {}
+            _ => return Decision::Refused("invalid token, missing or already used".into()),
+        }
+        if !matches!((real_canon(f).and_then(|s| norm(&s)), real_canon(dir).and_then(|s| norm(&format!("{s}\\launch.json")))), (Some(file), Some(expected)) if file == expected)
+        {
+            return Decision::Refused("token outside its directory".into());
+        }
+    }
     let token = match &file {
         None => Err(format!(
             "{ENV_LAUNCH} is not set: this development build was not started by the authorised launcher"
@@ -332,7 +359,13 @@ pub fn check(identifier: &str) -> Decision {
     if identifier == release_identifier() {
         return Decision::Release;
     }
-    evaluate(identifier, &env_snapshot(), &real_known_folders())
+    let env = env_snapshot();
+    if !env.contains_key(ENV_LAUNCH) {
+        return Decision::Refused(format!(
+            "{ENV_LAUNCH} is not set: this development build was not started by the authorised launcher"
+        ));
+    }
+    evaluate(identifier, &env, &real_known_folders())
 }
 
 #[cfg(windows)]
@@ -844,6 +877,14 @@ mod tests {
         }
 
         #[test]
+        fn refuses_untrusted_location_before_parsing() {
+            let (dir, env, mut known) = launch("untrusted");
+            known.documents = Some(dir.to_string_lossy().into_owned());
+            fs::write(dir.join("launch.json"), "invalid json").unwrap();
+            refused(&evaluate(DEV, &env, &known), "token directory");
+        }
+
+        #[test]
         fn a_valid_token_is_accepted_once_and_then_consumed() {
             let (dir, env, known) = launch("once");
             assert!(matches!(evaluate(DEV, &env, &known), Decision::Dev(_)));
@@ -860,10 +901,7 @@ mod tests {
             let moved = elsewhere.join("launch.json");
             fs::copy(dir.join("launch.json"), &moved).unwrap();
             env.insert(ENV_LAUNCH.into(), moved.to_string_lossy().into_owned());
-            refused(
-                &evaluate(DEV, &env, &known),
-                "is not inside its token directory",
-            );
+            refused(&evaluate(DEV, &env, &known), "outside the token directory");
             assert!(moved.exists(), "a refused token is not consumed");
             assert!(!elsewhere.join("launch.json.used").exists());
         }
@@ -915,7 +953,10 @@ mod tests {
         fn a_missing_token_file_and_a_missing_variable_are_refused() {
             let (_dir, mut env, known) = launch("missing");
             env.insert(ENV_LAUNCH.into(), "C:\\no\\such\\launch.json".into());
-            refused(&evaluate(DEV, &env, &known), "cannot be read");
+            refused(
+                &evaluate(DEV, &env, &known),
+                "does not resolve to a local folder",
+            );
             env.remove(ENV_LAUNCH);
             refused(
                 &evaluate(DEV, &env, &known),
@@ -936,10 +977,7 @@ mod tests {
             let (_dir, mut env, known) = launch("decoy");
             let decoy = scratch("decoy-elsewhere");
             env.insert("VVLAB_LIBRARY".into(), decoy.to_string_lossy().into_owned());
-            refused(
-                &evaluate(DEV, &env, &known),
-                "VVLAB_LIBRARY is not the value in the launch token",
-            );
+            refused(&evaluate(DEV, &env, &known), "VVLAB_LIBRARY resolves to");
         }
 
         #[test]
