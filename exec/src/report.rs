@@ -290,6 +290,9 @@ pub fn build(plan: &Plan, records: &[Record], out: &Path) -> Result<Report, Stri
                     )),
                 )
             } else {
+                if e.analysis.bootstrap > 0 {
+                    autonomous_systems_vv_lab::stream_guard::check_derivation()?;
+                }
                 let i = stats::sobol(&fa, &fb, &fab, e.analysis.bootstrap, conf, *seed);
                 let note = i
                     .is_none()

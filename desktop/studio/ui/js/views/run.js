@@ -13,6 +13,9 @@ import { provenancePanel } from '../provenance.js';
 import { sceneFor, sceneKind } from '../scenes/registry.js';
 import { errorText } from '../ui.js';
 import { api, logUiError } from '../api.js';
+import { expectationGloss } from '../requirements.js';
+import { INCLUDED, suspended, dayText } from '../runs.js';
+import { kindChip } from '../kinds.js';
 
 let root;
 let ws = null; // {runId, record, model, cursor, telemetry, timeline, scene, tabs}
@@ -41,12 +44,12 @@ export async function showRun(opts) {
 }
 
 function renderEmpty() {
-  clear(root).append(h('div', { class: 'settings' },
-    h('h1', null, 'No run open for analysis'),
-    h('p', { class: 'dim' }, 'Play a mission from the library, configure a run, or open a stored run from Records.'),
+  clear(root).append(h('div', { class: 'page' },
+    h('div', { class: 'page-head' }, h('h1', null, 'Analyse a run'), h('p', null, 'Every recorded channel, event and requirement of one run, on a single time axis. Open one of these, or choose any stored run in Recordings.')),
+    h('ul', { class: 'open-list' }, INCLUDED.map((x) => h('li', null, h('button', { type: 'button', class: 'open-row', dataset: { included: x.id }, onclick: () => navigate('run', { runId: x.id }) }, h('b', null, x.title), h('span', null, x.summary), kindChip('recorded', 'Included'))))),
     h('div', { class: 'row' },
-      h('button', { type: 'button', class: 'btn btn-primary', onclick: () => navigate('prepare') }, 'Configure a run'),
-      h('button', { type: 'button', class: 'btn', onclick: () => navigate('library') }, 'Open Records'))));
+      h('button', { type: 'button', class: 'btn btn-primary', onclick: () => navigate('library', { tab: 'runs' }) }, 'Choose a stored run'),
+      suspended() ? null : h('button', { type: 'button', class: 'btn', onclick: () => navigate('prepare') }, 'Configure a run'))));
 }
 
 function dispose() {
@@ -102,10 +105,12 @@ function build() {
       devNote ? h('span', { class: 'tag tag-dev', title: devNote }, 'development') : null,
       h('span', { class: 'mono dim small' }, `${d ? d.manifest.name : record.domain.id} · run ${ws.runId}`)),
     h('div', { class: 'run-actions' },
-      h('button', { type: 'button', class: 'btn', onclick: () => { selectTab('prov'); const b = root.querySelector('[data-action="replay"]'); if (b) b.click(); } }, icon('replay'), 'Replay'),
+      kindChip('recorded', ws.meta ? `Recorded ${dayText(ws.meta.created_utc)}` : 'Included recording'),
+      h('button', { type: 'button', class: 'btn', dataset: { action: 'watch-run' }, onclick: () => navigate('mission', INCLUDED.some((x) => x.id === ws.runId) ? { included: ws.runId } : { runs: [{ runId: ws.runId, record, label: rt.controller }], title: `${rt.controller} on ${rt.scenario}`, summary: `Seed ${rt.seed}. A stored run, played back from its record.` }) }, icon('play'), 'Watch'),
+      suspended() ? null : h('button', { type: 'button', class: 'btn', title: 'Recompute the run from its stored request and compare every result', onclick: () => { selectTab('prov'); const b = root.querySelector('[data-action="replay"]'); if (b) b.click(); } }, icon('replay'), 'Recompute'),
       h('button', { type: 'button', class: 'btn', title: 'Change the conditions of this run, run a new simulation and compare', onclick: () => navigate('lab', { runId: ws.runId }) }, 'Open in Experiment Lab'),
       h('button', { type: 'button', class: 'btn btn-quiet', onclick: () => selectTab('prov') }, 'Provenance'),
-      h('button', { type: 'button', class: 'btn btn-quiet', title: 'Open the run in the library to edit its label, notes and tags', onclick: () => navigate('library', { select: ws.runId }) }, 'Label and notes')),
+      ws.runId.startsWith('included-') ? null : h('button', { type: 'button', class: 'btn btn-quiet', title: 'Open the run in the library to edit its label, notes and tags', onclick: () => navigate('library', { select: ws.runId }) }, 'Label and notes')),
     h('div', { class: 'verdicts' }, verdictBlocks(record)),
     h('div', { class: 'validity-strip' },
       h('b', null, 'Model validity'),
@@ -193,7 +198,7 @@ function demoBanner(demo) {
     else look.append(h('span', { class: 'small' }, text));
   }
   return h('div', { class: 'demo-banner' },
-    h('div', null, h('b', null, `Demonstration: ${demo.title}. `), h('span', { class: 'dim' }, 'Expected: '), prose(demo.expectation)),
+    h('div', null, h('b', null, `Demonstration: ${demo.title}. `), h('span', { class: 'dim' }, 'Expected: '), prose(demo.expectation), expectationGloss(demo.expectation) ? h('div', { class: 'small dim demo-gloss' }, expectationGloss(demo.expectation)) : null),
     demo.look_at.length ? h('div', { class: 'look' }, h('span', { class: 'dim small' }, 'Look at:'), look) : null);
 }
 

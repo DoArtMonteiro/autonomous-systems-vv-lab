@@ -35,6 +35,8 @@ export const state = {
   current: null,
   /** The open comparison: {runIds, records, errors, name}. */
   comparison: null,
+  /** Whether the playable simulation is available. `undefined` until the first check ends. */
+  horizon: undefined,
 };
 
 const DEFAULT_PREFS = {
@@ -83,7 +85,15 @@ export function domainById(id) {
 export async function loadRecord(runId) {
   if (state.records.has(runId)) return state.records.get(runId);
   // The published requirement numbers are read once, when the record is first held, so every view sees them.
-  const rec = indexNumbers(await api.record(runId));
+  const rec = indexNumbers(runId.startsWith('included-') ? await includedRecord(runId) : await api.record(runId));
   state.records.set(runId, rec);
   return rec;
+}
+
+/** A record shipped with the Studio (see runs.js). A JSON module, because the page may not fetch. */
+async function includedRecord(runId) {
+  const file = runId.slice('included-'.length);
+  if (!/^[a-z0-9-]+$/.test(file)) throw { kind: 'not_found', message: 'No such included recording.' };
+  const mod = await import(`../recordings/${file}.json`, { with: { type: 'json' } });
+  return structuredClone(mod.default);
 }

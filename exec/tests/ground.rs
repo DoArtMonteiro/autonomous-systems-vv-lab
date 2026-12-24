@@ -63,7 +63,15 @@ fn the_ground_seed_guard_refuses_the_m6_reserves() {
             "{s}"
         );
     }
-    for s in [42, 1337, 2026, 10_000, 130, 213] {
+    for s in [80_904, 80_983, 81_000, 81_500, 81_999] {
+        assert!(
+            vv_exec::seeds::check(ground().protected(), s).is_err(),
+            "{s}"
+        );
+    }
+    for s in [
+        42, 1337, 2026, 10_000, 130, 213, 80_903, 80_984, 80_999, 82_000,
+    ] {
         assert!(
             vv_exec::seeds::check(ground().protected(), s).is_ok(),
             "{s}"

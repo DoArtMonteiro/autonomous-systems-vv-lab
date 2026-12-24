@@ -500,8 +500,10 @@ def binary_reports_acted() -> bool:
         case.write_bytes(m9.case_bytes(m9.build_case(m9.load_template(),
                                                      m9.RunSpec("matrix", "thrust_loss", "baseline", 77))))
         out = Path(temporary) / "out"
-        subprocess.run([str(BINARY), "land", str(case), "--seed", "77", "--output", str(out)],
-                       capture_output=True, check=False)
+        r = subprocess.run([str(BINARY), "land", str(case), "--seed", "77", "--output", str(out)],
+                           capture_output=True, check=False)
+        if b"execution suspended" in r.stderr:
+            return True  # Não é um binário antigo: a proteção recusou. `tests/suspended.json` trata destes testes.
         try:
             faults = json.loads((out / "verification.json").read_text(encoding="utf-8"))["faults"]
         except (OSError, KeyError, ValueError):

@@ -7,7 +7,7 @@ import * as THREE from '../../vendor/three/three.module.min.js';
 import { OrbitControls } from '../../vendor/three/OrbitControls.js';
 import { h, clear, lowerIndex, sampleAt, num, timeText } from '../dom.js';
 import { cssVar } from '../charts.js';
-import { runDash } from '../model.js';
+import { runDash, plumeLengthAt } from '../model.js';
 import { Plot2D, polyline, extent } from './plot2d.js';
 
 const BODY_LENGTH = 40; // illustration only
@@ -221,9 +221,9 @@ export class Rocket3D {
     this.bodyMesh.material.color = hexColour('--vehicle');
     this.noseMesh.material.color = hexColour('--vehicle');
     this.plume.material.color = hexColour('--plume');
-    this.marker.material.color = hexColour('--accent');
+    this.marker.material.color = hexColour('--detect');
     this.drop.material.color = hexColour('--fg-3');
-    if (this.tdMark) this.tdMark.material.color = hexColour('--accent');
+    if (this.tdMark) this.tdMark.material.color = hexColour('--detect');
     const gridMain = hexColour('--rule-strong');
     const gridSub = hexColour('--rule');
     const mats = Array.isArray(this.grid.material) ? this.grid.material : [this.grid.material];
@@ -282,9 +282,8 @@ export class Rocket3D {
     } else q.copy(qa.normalize());
     if (nx !== null && ny !== null && nz !== null) this.vehicle.position.set(nx, ny, nz);
     this.vehicle.quaternion.copy(q);
-    const thr = ch.throttle ? ch.throttle[i] : null;
-    const on = ch.engine ? ch.engine[i] === 1 : thr > 0;
-    const len = on && thr ? 6 + 22 * thr : 0;
+    // No plume after the last sample (see plumeLengthAt).
+    const len = plumeLengthAt(ch, t);
     this.plumeLength = len;
     this.plume.visible = len > 0;
     this.plume.scale.set(len || 1, 1, 1);
@@ -399,7 +398,7 @@ function topView(host, runs, pad, opts = {}) {
           ctx.strokeStyle = P.colour('--truth'); ctx.lineWidth = 2;
           polyline(ctx, P, [...r.ch.nx.slice(0, i + 1), x], [...r.ch.ny.slice(0, i + 1), y]);
         }
-        ctx.fillStyle = r.colour || P.colour('--accent');
+        ctx.fillStyle = r.colour || P.colour('--detect');
         ctx.beginPath(); ctx.arc(P.x(x), P.y(y), 5, 0, Math.PI * 2); ctx.fill();
         ctx.strokeStyle = P.colour('--bg-0'); ctx.lineWidth = 1.5; ctx.stroke();
       }
@@ -438,7 +437,7 @@ function profileView(host, runs, pad) {
           ctx.strokeStyle = P.colour('--truth'); ctx.lineWidth = 2;
           polyline(ctx, P, [...r.ch.padDist.slice(0, i + 1), x], [...r.ch.nz.slice(0, i + 1), y]);
         }
-        ctx.fillStyle = r.colour || P.colour('--accent');
+        ctx.fillStyle = r.colour || P.colour('--detect');
         ctx.beginPath(); ctx.arc(P.x(x), P.y(y), 5, 0, Math.PI * 2); ctx.fill();
         ctx.strokeStyle = P.colour('--bg-0'); ctx.lineWidth = 1.5; ctx.stroke();
       }

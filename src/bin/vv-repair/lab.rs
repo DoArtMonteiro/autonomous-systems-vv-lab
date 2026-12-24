@@ -220,6 +220,7 @@ impl Lab {
         let probe = build_ctx(&suite.inputs, params(configs[0], 0, budget))?;
         let mut refs = Refs::build(&probe.base, &probe.contracts, &BTreeSet::new());
         refs.biased = false;
+        autonomous_systems_vv_lab::stream_guard::check_xorshift()?;
         let loads = workloads(experiment, &refs);
 
         let mut results = BTreeMap::new();

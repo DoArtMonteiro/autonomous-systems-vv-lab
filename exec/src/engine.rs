@@ -306,6 +306,12 @@ fn read_log(plan: &Plan, path: &Path) -> Result<Vec<bool>, String> {
 
 /// Executes every plan entry not yet logged in `out`.
 pub fn execute(plan: &Plan, out: &Path, opt: &Options) -> Result<Summary, String> {
+    autonomous_systems_vv_lab::stream_guard::check_execution()?;
+    if plan.domain.seeded() {
+        for run in &plan.runs {
+            autonomous_systems_vv_lab::stream_guard::check_seed(run.seed)?;
+        }
+    }
     let t0 = Instant::now();
     guard_output(out)?;
     fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;

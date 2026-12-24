@@ -770,6 +770,7 @@ pub(crate) fn prepare_unpinned(case: &LandingCase, seed: u64) -> Result<Prepared
     let nominal_vehicle = truth.vehicle.clone();
     let dispersed = seed != 0;
     if dispersed {
+        crate::stream_guard::check_seed(seed)?;
         let d = &case.dispersion;
         let mut g = SplitMix64::stream(seed, source::INITIAL_POSITION);
         truth.r0 = truth.r0

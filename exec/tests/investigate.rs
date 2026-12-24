@@ -341,6 +341,21 @@ fn claims_that_break_the_seed_rules_or_claim_confirmation_are_refused() {
     ))
     .unwrap_err();
     assert!(e.contains("M13 reserve"), "{e}");
+    // The G3 candidate ranges are protected in every pool, at both edges and inside.
+    for (low, high) in [
+        (81_000, 81_099),
+        (81_900, 82_100),
+        (80_904, 80_983),
+        (80_950, 81_010),
+        (81_919, 81_920),
+    ] {
+        for place in 0..3 {
+            let mut p = pools((45000, 45999), (46000, 46499));
+            p[["discovery", "evaluation", "regression"][place]] = json!({"low": low, "high": high});
+            let e = parse(claim(json!({ "seeds": p }))).unwrap_err();
+            assert!(e.contains("G3 candidate"), "{low}-{high}: {e}");
+        }
+    }
     let e = parse(claim(
         json!({"seeds": pools((45000, 46100), (46000, 46499))}),
     ))

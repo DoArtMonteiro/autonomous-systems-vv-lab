@@ -4,6 +4,8 @@ A Rust and Python laboratory for repeatable autonomous-mission simulation, fault
 
 **Status:** M9 and M9.1 are integrated in `main`. The M10.0 resilient-navigation design was merged through [PR #13](https://github.com/DoArtMonteiro/autonomous-systems-vv-lab/pull/13). The M10 implementation is in draft [PR #15](https://github.com/DoArtMonteiro/autonomous-systems-vv-lab/pull/15) and has not been accepted. The M11 desktop application, the M12 experiment engine, the M14 research and the M13 Discovery Lab were integrated without M10 through PRs [#21](https://github.com/DoArtMonteiro/autonomous-systems-vv-lab/pull/21), [#22](https://github.com/DoArtMonteiro/autonomous-systems-vv-lab/pull/22) and [#23](https://github.com/DoArtMonteiro/autonomous-systems-vv-lab/pull/23). Between 11/11/2026 and 12/11/2026 the following were merged into `main`, each with CI passing: M15 (mission experience and simulation library, [PR #24](https://github.com/DoArtMonteiro/autonomous-systems-vv-lab/pull/24)), M16 (geospatial view and Mission Control, [PR #25](https://github.com/DoArtMonteiro/autonomous-systems-vv-lab/pull/25)), M17 (Experiment Lab, launch ascent, environment packs and the optional Cinematic View, [PR #31](https://github.com/DoArtMonteiro/autonomous-systems-vv-lab/pull/31), which superseded the closed draft PRs #26 to #30), M18 (Mission Control, vehicle hangar and environments, [PR #32](https://github.com/DoArtMonteiro/autonomous-systems-vv-lab/pull/32)), the Cinematic View 0.2.0 update ([PR #33](https://github.com/DoArtMonteiro/autonomous-systems-vv-lab/pull/33)) and the ascent verification work ([PR #34](https://github.com/DoArtMonteiro/autonomous-systems-vv-lab/pull/34)). On 15/11/2026 the Studio 0.18.1 release, its installed-app verification and the M15 to M18 acceptance record were merged through [PR #35](https://github.com/DoArtMonteiro/autonomous-systems-vv-lab/pull/35). The acceptance record ([docs/m15-m18-acceptance.md](docs/m15-m18-acceptance.md), in Portuguese) rates the 150 requirements as 83 met, 54 partial, 10 not met and 3 blocked on external input. Merged is not accepted: the user-experience objective is partial, the Cinematic View graphics objective was not met (see [docs/m17-cinematic.md](docs/m17-cinematic.md)), first-stage booster return to the launch site was not achieved, and owner acceptance, a usability study with people and the human review of the G3 onset protocol are still pending. Every M13 and M14 finding remains exploratory.
 
+**New runs are suspended in this version.** The simulators refuse to run, replay or benchmark until a random-stream allocation is approved (`src/stream_guard.rs`), so the `run`, `replay` and `investigate` commands below stop with `execution suspended`. Stored results can still be opened and analysed. V&V Lab Studio 0.29.0 plays, analyses and compares recorded runs, and adds Horizonte, a recreational simulator with approximate physics that produces no evidence. See [docs/m29.md](docs/m29.md) (in Portuguese).
+
 The main simulator models a two-dimensional ground vehicle. A separate, idealised six-degree-of-freedom rocket model supports the M8 and M9 research campaigns. Neither model controls real hardware, and the rocket model has no flight-data validation.
 
 [Architecture](docs/architecture.md) · [M9 landing results](docs/m9-powered-landing.md) · [M8 model](docs/m8-rocket-dynamics.md) · [Reproduction](docs/reproducibility.md) · [M9 integration, PR #12](https://github.com/DoArtMonteiro/autonomous-systems-vv-lab/pull/12)
@@ -65,6 +67,8 @@ For the M8 model, see the [reference cases and model assumptions](docs/m8-rocket
 
 ## Run locally
 
+The commands that execute a simulation are documented for reference and are refused by this version. Building, formatting, linting and the tests that need no new run still work.
+
 Requirements: Rust and Cargo as pinned in `rust-toolchain.toml`; Python 3.10 or newer for campaign scripts.
 
 ```sh
@@ -86,11 +90,15 @@ An expected safety violation can make a `run` command exit with code `2`; that i
 
 ### V&V Lab Studio (M11 desktop application)
 
-A Windows 11 application that packages the simulators behind a versioned domain contract (`vv-domain` 1.0): mission preparation, a 3D rocket scene and a 2D ground-vehicle scene, time-synchronised telemetry, requirement and invariant verdicts, controller comparison, replay by recomputation, evidence export and a persistent library. It installs per user and needs no Rust, Python or Node.js at run time. The rocket domain offers the M9 and M9.1 policies and faults only; it refuses the protected rocket seeds (3000 to 3099 and 6000 to 6099) and the M6 held-out ground seeds (101 to 112) before any simulation starts. Domains are separate host executables discovered at start; a benign reference domain shows that a new domain needs no change to the platform or the interface.
+A Windows 11 application that packages the simulators behind a versioned domain contract (`vv-domain` 1.0): mission preparation, a 3D rocket scene and a 2D ground-vehicle scene, time-synchronised telemetry, requirement and invariant verdicts, controller comparison and a persistent library. Recorded runs can be played back, analysed and compared; replay by recomputation and evidence export exist but are off while new runs are suspended. It installs per user and needs no Rust, Python or Node.js at run time. The rocket domain offers the M9 and M9.1 policies and faults only; it refuses the protected rocket seeds (3000 to 3099 and 6000 to 6099) and the M6 held-out ground seeds (101 to 112) before any simulation starts. Domains are separate host executables discovered at start; a benign reference domain shows that a new domain needs no change to the platform or the interface.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File desktop\build.ps1   # builds the NSIS installer in desktop\target\release\bundle\nsis
+powershell -ExecutionPolicy Bypass -File desktop\build.ps1 -Release   # standard installer (desktop\target\release\bundle\nsis); replaces an installed Studio with one that cannot start new runs
+powershell -ExecutionPolicy Bypass -File desktop\build.ps1 -Release -SideBySide   # the released Preview, installs next to an existing Studio
+powershell -ExecutionPolicy Bypass -File desktop\build.ps1            # development build, no installer
 ```
+
+Only `-Release` gives the executable the identifier of the installed application (`org.vvlab.studio`). A development build has its own (`org.vvlab.devstudio`) and so can never write into the installed profile. The UI tests start executables only through `desktop/studio/tests/studio_launch.py`; see [docs/incidents/2026-11-23-webview2-profile.md](docs/incidents/2026-11-23-webview2-profile.md).
 
 See [docs/m11-desktop.md](docs/m11-desktop.md) for the architecture and how to add a domain, and [docs/m11-acceptance.md](docs/m11-acceptance.md) for installation and acceptance. The UI tests (`desktop/studio/tests/ui_smoke.py`, `desktop/studio/tests/m15_journeys.py`) drive the real window. The developer CLI and the local Mission Control remain supported.
 
@@ -105,6 +113,8 @@ exec/target/release/vv-exec verify exec/target/m12-dev/throughput --threads 16
 ```
 
 See [docs/m12-exec.md](docs/m12-exec.md). Its development-seed verdicts are engine evidence, not evaluation results.
+
+Since M20 every `vv-exec` command that simulates fails closed unless it carries `--budget-reservation <campaign>:<seq>` (a reservation written by `scripts/run_budget.py`, see [docs/run-budget.md](docs/run-budget.md)), `--policy testing` (a short table of test seeds, outputs marked as not evidence) or `--policy product` (the Discovery Lab claims only). The two commands above therefore need a reservation, or a manifest for the campaign they belong to, before they run; the example experiment uses development seeds that no table covers.
 
 ### M15 mission experience and simulation library (merged into main)
 
@@ -126,9 +136,11 @@ Flagship result, simulation only, development seeds: the M9.1 criterion G3 holds
 
 ```sh
 cargo build --release --manifest-path exec/Cargo.toml
-exec/target/release/vv-exec investigate exec/claims/m13/g3-onset.json --output exec/target/m13/g3 --progress
-exec/target/release/vv-exec investigate-verify exec/target/m13/g3
+exec/target/release/vv-exec investigate exec/claims/m13/g3-onset.json --output exec/target/m13/g3 --progress --policy product
+exec/target/release/vv-exec investigate-verify exec/target/m13/g3 --policy product
 ```
+
+The bundled claims run under the product policy that Studio uses: unprotected seeds only, a per-run cap, and a `<output>.vvpolicy.json` file next to the package that makes report tooling refuse it as scientific evidence. A claim that spends research seeds needs a budget reservation instead.
 
 See [docs/m13-discovery-lab.md](docs/m13-discovery-lab.md) and [docs/evidence/m13/](docs/evidence/m13/). Exploratory evidence: the hypotheses were written after hand exploration and revised after an independent agent review; a confirmation protocol awaits the owner ([docs/m14-g3-onset-protocol-draft.md](docs/m14-g3-onset-protocol-draft.md)).
 

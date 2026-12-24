@@ -340,6 +340,7 @@ pub fn sobol(
         })
         .collect();
     if bootstrap > 0 {
+        autonomous_systems_vv_lab::stream_guard::check_derivation().ok()?;
         // Not the design seed itself: the Saltelli matrices draw from SplitMix64::new(seed).
         let mut g = SplitMix64::new(seed ^ crate::prng::mix(BOOTSTRAP_STREAM));
         let mut draws: Vec<Vec<(f64, f64)>> = vec![Vec::new(); fab.len()];

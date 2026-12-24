@@ -64,6 +64,16 @@ pub const INVESTIGATION_PROTECTED: &[Protected] = &[
         reason: "M13 reserve for a future preregistered confirmation; needs owner approval",
     },
     Protected {
+        start: 80_904,
+        end: 80_983,
+        reason: "G3 candidate reserve; protected, not an approved allocation",
+    },
+    Protected {
+        start: 81_000,
+        end: 81_999,
+        reason: "G3 candidate confirmatory block 81000-81919 plus unsuitable 81920-81999; protected but NOT an approved confirmatory or replacement allocation, not a fallback pool",
+    },
+    Protected {
         start: 50_000,
         end: 59_999,
         reason: "M14 held-out split, already used: not reusable for development or as fresh evidence",
@@ -643,6 +653,13 @@ impl Session {
     fn new(inputs: &Inputs) -> Result<Self, String> {
         let claim = Claim::parse(&inputs.claim_bytes)?;
         let domain = claim.domain()?;
+        for pool in [
+            &claim.seeds.discovery,
+            &claim.seeds.evaluation,
+            &claim.seeds.regression,
+        ] {
+            crate::policy::refuse_protected(pool.low, pool.high)?;
+        }
         let base: Value = serde_json::from_slice(&inputs.base_bytes)
             .map_err(|e| format!("base case is not JSON: {e}"))?;
         if inputs.families.len() != claim.regression.len() {
@@ -1652,6 +1669,12 @@ fn compute(
     let mut artifacts = BTreeMap::new();
     let mut open_risks = Vec::new();
     if let Some(c) = chosen {
+        if !(claim.seeds.discovery.low..=claim.seeds.discovery.high).contains(&c.seed)
+            || c.minimised_q.len() != claim.assumptions.len()
+            || c.minimised_q.iter().any(|&v| v > Q)
+        {
+            return Err("counterexample exceeds the claim scope".into());
+        }
         let cx = c.minimised_q.clone();
         let plan = plan_dependent(claim, &registered, &cx, c.seed);
         let total = plan.len() as u64;
@@ -2325,10 +2348,12 @@ pub fn execute(
     threads: usize,
     progress: Progress,
 ) -> Result<Package, String> {
+    autonomous_systems_vv_lab::stream_guard::check_execution()?;
     crate::engine::guard_output(out)?;
     if out.exists() {
         return Err(format!("{} already exists", out.display()));
     }
+    autonomous_systems_vv_lab::stream_guard::check_derivation()?;
     let s = Session::new(inputs)?;
     let start = Instant::now();
     let partial = partial_of(out);
@@ -2581,6 +2606,18 @@ fn differing_keys(a: &Value, b: &Value) -> Vec<String> {
 
 /// Recomputes a package. Every check is reported; `pass` is their conjunction.
 pub fn verify(dir: &Path, threads: usize, progress: Progress) -> Result<Verification, String> {
+    autonomous_systems_vv_lab::stream_guard::check_execution()?;
+    let claim_bytes = read_capped(&dir.join("claim.json"), 1024 * 1024)?;
+    verify_claim(dir, threads, progress, claim_bytes)
+}
+
+pub fn verify_claim(
+    dir: &Path,
+    threads: usize,
+    progress: Progress,
+    claim_bytes: Vec<u8>,
+) -> Result<Verification, String> {
+    autonomous_systems_vv_lab::stream_guard::check_execution()?;
     let mut checks: Vec<Check> = Vec::new();
     let mut check = |id: &str, pass: bool, detail: String| {
         checks.push(Check {
@@ -2619,7 +2656,6 @@ pub fn verify(dir: &Path, threads: usize, progress: Progress) -> Result<Verifica
     );
     let package: Package = serde_json::from_slice(&read("investigation.json")?)
         .map_err(|e| format!("investigation.json: {e}"))?;
-    let claim_bytes = read("claim.json")?;
     let claim = Claim::parse(&claim_bytes)?;
     let families = claim
         .regression
@@ -2650,6 +2686,7 @@ pub fn verify(dir: &Path, threads: usize, progress: Progress) -> Result<Verifica
             && fam_ok,
         "claim, base case and family cases match the hashes the package states".into(),
     );
+    autonomous_systems_vv_lab::stream_guard::check_derivation()?;
     let s = match Session::new(&inputs) {
         Ok(s) => s,
         Err(e) => {
@@ -2685,7 +2722,12 @@ pub fn verify(dir: &Path, threads: usize, progress: Progress) -> Result<Verifica
         );
         return Ok(conclude(&s.claim.id, 0, checks));
     }
-    let sv = search::verify(&search_dir, threads)?;
+    let sv = search::verify_inputs(
+        &search_dir,
+        threads,
+        &s.challenge_spec(),
+        &inputs.base_bytes,
+    )?;
     check(
         "challenge",
         sv.pass && spec_ok,
@@ -2694,6 +2736,9 @@ pub fn verify(dir: &Path, threads: usize, progress: Progress) -> Result<Verifica
             sv.evaluations, sv.log_reproduced
         ),
     );
+    if !sv.pass {
+        return Ok(conclude(&s.claim.id, 0, checks));
+    }
     let search_bytes = read("challenge/search.json")?;
     let search_result: search::SearchResult =
         serde_json::from_slice(&search_bytes).map_err(|e| format!("search.json: {e}"))?;
@@ -2716,7 +2761,7 @@ pub fn verify(dir: &Path, threads: usize, progress: Progress) -> Result<Verifica
             );
             return Ok(conclude(&s.claim.id, 0, checks));
         }
-        let rv = search::verify(&sub, threads)?;
+        let rv = search::verify_inputs(&sub, threads, &spec, &base)?;
         check(
             &format!("rechallenge:{}", m.id),
             rv.pass && derived,
@@ -2725,6 +2770,9 @@ pub fn verify(dir: &Path, threads: usize, progress: Progress) -> Result<Verifica
                 rv.evaluations
             ),
         );
+        if !rv.pass {
+            return Ok(conclude(&s.claim.id, 0, checks));
+        }
         rechallenges.insert(m.id.clone(), read_search(&sub)?);
     }
     // 4. Every probe recomputed from the plan; the stored log must equal the recomputed one.

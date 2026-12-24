@@ -30,6 +30,16 @@ pub const ROCKET_PROTECTED: &[Protected] = &[
         end: 44_999,
         reason: "M13 reserve for a future preregistered confirmation; needs owner approval",
     },
+    Protected {
+        start: 80_904,
+        end: 80_983,
+        reason: "G3 candidate reserve; protected, not an approved allocation",
+    },
+    Protected {
+        start: 81_000,
+        end: 81_999,
+        reason: "G3 candidate confirmatory block 81000-81919 plus unsuitable 81920-81999; protected but NOT an approved confirmatory or replacement allocation, not a fallback pool",
+    },
 ];
 
 /// Seeds the ground domain refuses. 100 to 129 is the hand-written M12 timing loop that ran without
@@ -51,6 +61,16 @@ pub const GROUND_PROTECTED: &[Protected] = &[
         start: 44_000,
         end: 44_999,
         reason: "M13 reserve for a future preregistered confirmation; needs owner approval",
+    },
+    Protected {
+        start: 80_904,
+        end: 80_983,
+        reason: "G3 candidate reserve; protected, not an approved allocation",
+    },
+    Protected {
+        start: 81_000,
+        end: 81_999,
+        reason: "G3 candidate confirmatory block 81000-81919 plus unsuitable 81920-81999; protected but NOT an approved confirmatory or replacement allocation, not a fallback pool",
     },
     Protected {
         start: 7349,
@@ -330,6 +350,76 @@ mod tests {
             assert!(check(p, 44_999).is_err());
             assert!(check(p, 43_999).is_ok());
             assert!(check(p, 45_000).is_ok());
+        }
+    }
+
+    /// The two G3 candidate ranges are protected, not allocated: every guard of this crate refuses
+    /// them with the same closed ranges, and the reasons say so. The desktop host manifests
+    /// (`desktop/domain-*/domain.json`) belong to frozen host sources and are deliberately not part
+    /// of this test; the gap is recorded in `docs/m20-seed-protection.md`.
+    #[test]
+    fn every_guard_refuses_the_g3_candidate_ranges_and_none_is_an_allocation() {
+        use crate::investigate::INVESTIGATION_PROTECTED;
+        for (name, list) in [
+            ("ROCKET_PROTECTED", ROCKET_PROTECTED),
+            ("GROUND_PROTECTED", GROUND_PROTECTED),
+            ("INVESTIGATION_PROTECTED", INVESTIGATION_PROTECTED),
+        ] {
+            for (low, high) in [(80_904u64, 80_983u64), (81_000, 81_999)] {
+                let hits: Vec<(u64, u64)> = list
+                    .iter()
+                    .filter(|r| r.start <= high && r.end >= low)
+                    .map(|r| (r.start, r.end))
+                    .collect();
+                assert_eq!(hits, vec![(low, high)], "{name}");
+                for seed in [low, low + 1, (low + high) / 2, high - 1, high] {
+                    let e = check(list, seed).unwrap_err();
+                    assert!(e.contains("G3 candidate"), "{name} {seed}: {e}");
+                }
+                assert!(check(list, low - 1).is_ok(), "{name}");
+                assert!(check(list, high + 1).is_ok(), "{name}");
+                assert!(check_span(list, low - 50, low).is_err(), "{name}");
+                assert!(check_span(list, high, high + 50).is_err(), "{name}");
+                assert!(check_span(list, low - 10, low - 1).is_ok(), "{name}");
+            }
+            let e = check(list, 81_950).unwrap_err();
+            assert!(e.contains("NOT an approved"), "{name}: {e}");
+            assert!(e.contains("not a fallback pool"), "{name}: {e}");
+        }
+    }
+
+    #[test]
+    fn seed_specs_that_touch_the_g3_candidate_ranges_are_refused() {
+        for p in [ROCKET_PROTECTED, GROUND_PROTECTED] {
+            for first in [80_880u64, 80_950, 80_983, 81_000, 81_500, 81_980] {
+                let r = SeedSpec::Range { first, count: 30 };
+                assert!(r.validate(p).is_err(), "{first}");
+            }
+            let l = SeedSpec::List {
+                values: vec![42, 81_919],
+            };
+            assert!(l.validate(p).is_err());
+            let l = SeedSpec::List {
+                values: vec![42, 80_904],
+            };
+            assert!(l.validate(p).is_err());
+            let d = SeedSpec::Derived {
+                low: 70_000,
+                high: 90_000,
+                count: 10,
+                common: true,
+            };
+            assert!(d.validate(p).is_err());
+            let ok = SeedSpec::Range {
+                first: 80_984,
+                count: 16,
+            };
+            assert!(ok.validate(p).is_ok());
+            let ok = SeedSpec::Range {
+                first: 82_000,
+                count: 100,
+            };
+            assert!(ok.validate(p).is_ok());
         }
     }
 

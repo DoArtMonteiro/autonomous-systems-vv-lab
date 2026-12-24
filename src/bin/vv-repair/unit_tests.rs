@@ -12,6 +12,10 @@ use crate::workloads::{Family, Split, workloads};
 /// O valor dos manifestos M4 e M5 era `38039c255f6f60c8…`; mudanças futuras exigem nova decisão.
 const CANONICAL_SOURCE_SHA256: &str =
     "620f76031548075a66a2e4117956a29d1b63d846263b4aed224b74e2e2501f6b";
+/// Hash da biblioteca atual, que inclui a proteção dos fluxos aleatórios. A referência acima
+/// identifica a biblioteca que produziu a evidência e não muda.
+const GUARDED_SOURCE_SHA256: &str =
+    "14dd54798dc7933341b783321c530852dce1372bca11693b2c444652ce3cb35b";
 
 const SCENARIO: &str = include_str!("../../../scenarios/m3/nominal-stop.json");
 const CONTRACTS: &str = include_str!("../../../scenarios/m3/contracts-nominal.json");
@@ -71,11 +75,10 @@ fn refs() -> Refs {
 }
 
 #[test]
-fn library_source_hash_is_unchanged() {
-    assert_eq!(
-        autonomous_systems_vv_lab::source_sha256(),
-        CANONICAL_SOURCE_SHA256
-    );
+fn guarded_library_has_its_own_source_hash() {
+    let current = autonomous_systems_vv_lab::source_sha256();
+    assert_eq!(current, GUARDED_SOURCE_SHA256);
+    assert_ne!(current, CANONICAL_SOURCE_SHA256);
 }
 
 #[test]

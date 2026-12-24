@@ -42,6 +42,12 @@ fn main() -> ExitCode {
 }
 
 fn execute_cli(args: Vec<String>) -> Result<u8, String> {
+    if matches!(
+        args.first().map(String::as_str),
+        Some("run" | "run-m4" | "compare-m4" | "replay-m4" | "replay" | "benchmark" | "analyze")
+    ) {
+        return Err(autonomous_systems_vv_lab::stream_guard::EXECUTION_SUSPENDED.into());
+    }
     match args.first().map(String::as_str) {
         Some("run") => run_command(&args[1..]),
         Some("run-m4") => m4_cli::run_m4_command(&args[1..]),

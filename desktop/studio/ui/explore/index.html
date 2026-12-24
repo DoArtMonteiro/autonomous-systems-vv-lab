@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="pt-PT">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; connect-src 'none'; object-src 'none'">
+  <title>Travessia do Sal | M22</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="play.js"></script>
+  <script defer src="session.js"></script>
+  <script defer src="terrain.js"></script>
+  <script defer src="vista.js"></script>
+  <script defer src="interface.js"></script>
+</head>
+<body>
+  <header class="mast">
+    <span class="brand"><span class="brand-mark" aria-hidden="true"></span> V&amp;V Lab <span class="divider">/</span> M22</span>
+    <span class="edition">Modelo ilustrativo · Simulador desligado</span>
+  </header>
+  <main>
+    <section class="intro">
+      <div>
+        <h1>Travessia do Sal</h1>
+        <p>Marca o destino no mapa. Usa as setas ou entrega a condução ao rover.</p>
+      </div>
+      <div class="files"><button id="save" hidden>Guardar sessão</button><button id="load">Abrir gravação</button>
+      <input id="file" type="file" accept=".json" hidden><button id="restart" class="reset" type="button">Nova sessão</button></div>
+    </section>
+    <p id="notice" role="alert" hidden></p>
+    <div id="setup">
+      <label>Veículo<select id="vehicle"><option value="scout">Rover ligeiro</option><option value="cargo">Rover de carga</option></select></label>
+      <label>Ambiente<select id="environment"><option value="salt">Planalto de Nacre</option><option value="dusk">Vale ao anoitecer</option></select></label>
+      <label>Percurso<select id="mission"><option value="route">Missão de três pontos</option><option value="free">Exploração livre</option></select></label>
+      <button class="primary">Iniciar sessão</button><button type="button" id="cancel" hidden>Cancelar</button>
+    </div>
+    <div id="tools" hidden><strong id="summary"></strong>
+      <button id="append" aria-pressed="false">Acrescentar pontos</button><button id="undo">Remover último</button>
+      <button id="camera" aria-pressed="false">Seguir rover</button>
+    </div>
+    <div class="workspace">
+      <section class="map" aria-label="Mapa da travessia">
+        <canvas id="terrain" width="1000" height="620" tabindex="0" aria-label="Mapa fictício. Clica para marcar um destino. Em modo manual, usa as setas. Carrega em Enter para marcar o destino de referência."></canvas>
+        <span class="map-title">Planalto de Nacre</span>
+        <button id="perspective" aria-pressed="true">Ver mapa</button><span class="north" aria-hidden="true">N</span>
+        <p class="map-status"><span aria-hidden="true" id="lamp"></span><span id="status" role="status">À espera de comando</span></p>
+      </section>
+      <aside class="console" aria-label="Controlos do rover">
+        <section>
+          <h2>Condução</h2>
+          <div class="mode" role="group" aria-label="Modo de condução">
+            <button type="button" data-mode="manual" aria-pressed="true">Manual</button>
+            <button type="button" data-mode="assist" aria-pressed="false">Assistido</button>
+            <button type="button" data-mode="auto" aria-pressed="false">Autónomo</button>
+          </div>
+          <p id="guide">Usa as setas do teclado ou os botões.</p>
+          <div class="arrows" role="group" aria-label="Comandos manuais">
+            <button type="button" data-direction="up" aria-label="Subir"><span aria-hidden="true">↑</span></button>
+            <button type="button" data-direction="left" aria-label="Esquerda"><span aria-hidden="true">←</span></button>
+            <button type="button" data-direction="down" aria-label="Descer"><span aria-hidden="true">↓</span></button>
+            <button type="button" data-direction="right" aria-label="Direita"><span aria-hidden="true">→</span></button>
+          </div>
+        </section>
+        <section>
+          <h2>Condições</h2>
+          <label class="line" for="wind"><span>Vento lateral</span><output id="wind-label" for="wind">Calmo</output></label>
+          <input id="wind" type="range" min="0" max="3" value="0" aria-valuetext="Calmo">
+          <label class="line fault"><span>Falha de tração</span><input id="fault" type="checkbox" role="switch"></label>
+        </section>
+        <section class="position" aria-label="Coordenadas no mapa">
+          <span>Posição no mapa</span>
+          <output id="coords">25 / 65</output>
+        </section>
+      </aside>
+    </div>
+    <section id="transport" hidden aria-label="Gravação e reprodução">
+      <div class="bar"><strong id="live"></strong><button id="back" aria-label="Evento anterior">◀│</button>
+        <button id="play">Reproduzir</button><button id="next" aria-label="Evento seguinte">│▶</button>
+        <input id="seek" aria-label="Instante" type="range" min="0" max="0" value="0">
+        <output id="time"></output><select id="speed" aria-label="Velocidade"><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option></select>
+        <button id="resume">Retomar controlo</button></div>
+      <div id="events" aria-label="Eventos"></div>
+      <p id="detail"></p>
+      <button id="inspect" aria-expanded="false">Investigar evento</button>
+      <span id="native-check"></span>
+      <div id="analysis" hidden></div>
+    </section>
+    <footer><span><i class="legend-rover"></i> Rover <i class="legend-target"></i> Destino</span><span>Cenário fictício · Geometria ilustrativa</span></footer>
+  </main>
+</body>
+</html>

@@ -28,8 +28,10 @@ import { buildControl } from './control.js';
 import { sourcesInfo } from '../sources-info.js';
 import { openCatalogue } from '../env-catalogue.js';
 import { cinematicButton } from '../cinematic.js';
-import { reqView, safetyWording, SAFETY_NOTE, failureSentence, indexNumbers, statusLine, requirementWording, endChip } from '../requirements.js';
-import { conditionsName } from '../model.js';
+import { reqView, safetyWording, SAFETY_NOTE, failureSentence, indexNumbers, statusLine, requirementWording, endChip, noFailureSentence, completionFacts, missionTone, SAFETY_SCOPE } from '../requirements.js';
+import { conditionsName, conditionsBrief } from '../model.js';
+import { kindChip } from '../kinds.js';
+import { obtainRuns, showTogether, suspended, writtenForOneVersion, INCLUDED, dayText } from '../runs.js';
 
 let root;
 let navigate = () => {};
@@ -49,16 +51,17 @@ export function initPlayer(el, nav) {
 export function playerState() {
   if (!pl) return null;
   return { experience: pl.exp.id, runs: pl.runs.map((r) => r.runId), active: pl.active, t: pl.cursor.t, t1: pl.cursor.t1, revealed: pl.revealed, analysis: !!pl.analysis, playing: pl.cursor.playing, scene: pl.scene ? (pl.scene.ok === false ? 'fallback' : pl.kind) : null,
-    view: pl.view, environment: pl.envId, renderer: pl.renderer || null, geoError: pl.geoError || null, geoStats: pl.scene && pl.scene.stats ? pl.scene.stats() : null, mounts: pl.mounts || 0,
+    view: pl.view, plumeM: pl.scene && typeof pl.scene.plume === 'function' ? pl.scene.plume() : null, environment: pl.envId, renderer: pl.renderer || null, geoError: pl.geoError || null, geoStats: pl.scene && pl.scene.stats ? pl.scene.stats() : null, mounts: pl.mounts || 0,
     findings: pl.gated ? pl.gated.length : 0, findingsDrawn: pl.gated ? pl.gated.filter((m) => m.el).length : 0 };
 }
 
 export async function showPlayer(opts) {
   visible = true;
   // M18: a set of stored runs (from the Experiment Lab or the vehicle hangar) plays as a mission of
-  // its own. It is registered as an experience for this session and replays the same requests, so
-  // the platform reuses the stored records: the player never computes a flight of its own.
+  // its own. It is registered as an experience for this session and plays the records it was given:
+  // the player never computes a flight for them.
   if (opts && opts.runs && opts.runs.length) opts = { experienceId: registerRuns(opts) };
+  if (opts && opts.included) opts = { experienceId: await registerIncluded(opts.included) };
   const id = opts && opts.experienceId;
   if (id && loading && loading.id === id) return; // the same mission is already loading
   if (id && (!pl || pl.exp.id !== id)) {
@@ -121,9 +124,8 @@ export function leavePlayer() {
 
 function renderEmpty() {
   clear(root).append(h('div', { class: 'pl-empty' },
-    h('p', { class: 'eyebrow' }, 'Mission player'),
     h('h1', null, 'No mission is playing'),
-    h('p', { class: 'dim' }, 'Choose a mission in the library. It runs on this machine and plays back here.'),
+    h('p', { class: 'dim' }, 'Choose a mission. It plays back here from its run record.'),
     h('button', { type: 'button', class: 'btn btn-primary', onclick: () => navigate('missions') }, 'Open the missions')));
 }
 
@@ -135,6 +137,7 @@ function dispose() {
   pl.cursor.dispose();
   if (pl.scene) pl.scene.dispose();
   pl = null;
+  showTogether('mission');
 }
 
 // ----------------------------------------------------------------------------- loading
@@ -157,8 +160,22 @@ function registerRuns({ runs, title, summary }) {
     watch: ['Where the runs part: the timeline marks the first divergence.', 'Which requirement each run passes or fails, shown at the end.'],
     runs: runs.map((x) => x.label), grade: 'experiment', next: null, claim: null,
   };
-  const demo = { id, requests: runs.map((x) => x.record.request), narrative: 'These are runs you made. Each was simulated by the platform and judged against its requirements on the true state; the player replays the same requests, so the stored records are reused, not recomputed differently.' };
-  custom.set(id, { exp, r: { demo, domain, reason: domain && domain.catalog ? null : 'The domain of these runs is not installed.' } });
+  const demo = { id, requests: runs.map((x) => x.record.request), narrative: 'These are runs you made. Each was simulated by the platform and judged against its requirements on the true state; the player plays the stored records and computes nothing.' };
+  custom.set(id, { exp, stored: runs, r: { demo, domain, reason: domain && domain.catalog ? null : 'The domain of these runs is not installed.' } });
+  return id;
+}
+
+/** One of the complete records shipped with the Studio, as a mission of its own. */
+async function registerIncluded(runId) {
+  const x = INCLUDED.find((y) => y.id === runId);
+  const record = await loadRecord(runId);
+  const id = registerRuns({ runs: [{ runId, record, label: x.label }], title: x.title, summary: x.summary });
+  Object.assign(custom.get(id).exp, {
+    kicker: 'Included with Studio', grade: 'demonstration',
+    objective: `${x.summary} The run was recorded by an earlier build and is played back here unchanged.`,
+    watch: ['The phases and events on the timeline.', 'Which requirement each part of the mission passes or fails, shown at the end.'],
+  });
+  custom.get(id).r.demo.narrative = 'A run recorded by an earlier build of the platform and shipped with the Studio. It was judged against its requirements on the true state when it was made; the player computes nothing.';
   return id;
 }
 
@@ -177,29 +194,36 @@ async function load(id) {
   const token = { id };
   loading = token;
   dispose();
-  const status = h('p', { class: 'pl-loading-text', role: 'status', 'aria-live': 'polite' }, 'Starting the simulation…');
+  const status = h('p', { class: 'pl-loading-text', role: 'status', 'aria-live': 'polite' }, suspended() || (c && c.stored) ? 'Opening the recording…' : 'Starting the simulation…');
   clear(root).append(h('div', { class: 'pl-loading' },
-    h('p', { class: 'eyebrow' }, `${DOMAIN_NAMES[exp.domain] || exp.domain} · ${exp.kicker}`),
     h('h1', null, exp.title),
     h('p', { class: 'pl-loading-lead' }, exp.summary),
     h('div', { class: 'pl-loading-bar', 'aria-hidden': 'true' }, h('span')),
     status));
   const runs = [];
   try {
+    // Recorded runs are chosen as one set, so that they come from one simulator version where possible.
+    const recorded = suspended() && !(c && c.stored) ? await obtainRuns(r.demo.requests) : null;
     for (let i = 0; i < r.demo.requests.length; i++) {
-      status.textContent = r.demo.requests.length > 1 ? `Simulating run ${i + 1} of ${r.demo.requests.length}: ${exp.runs[i]}…` : 'Simulating the mission on this machine…';
-      const out = await api.run(r.demo.requests[i]);
+      if (c && c.stored) {
+        const x = c.stored[i];
+        runs.push({ runId: x.runId, record: x.record, model: modelOf(x.record), label: exp.runs[i], colour: SERIES[i % SERIES.length], recorded: true });
+        continue;
+      }
+      if (!suspended()) status.textContent = r.demo.requests.length > 1 ? `Simulating run ${i + 1} of ${r.demo.requests.length}: ${exp.runs[i]}…` : 'Simulating the mission on this machine…';
+      if (recorded && recorded[i].status === 'error') throw recorded[i].error;
+      const out = recorded ? recorded[i].outcome : await api.run(r.demo.requests[i]);
       if (loading !== token) return;
       const record = await loadRecord(out.run_id);
       if (loading !== token) return;
-      runs.push({ runId: out.run_id, record, model: modelOf(record), label: exp.runs[i], colour: SERIES[i % SERIES.length] });
+      runs.push({ runId: out.run_id, record, model: modelOf(record), label: exp.runs[i], colour: SERIES[i % SERIES.length], recorded: !!out.recorded || !!out.reused, day: out.meta ? dayText(out.meta.created_utc) : '' });
     }
   } catch (e) {
     logUiError(`player ${id}: ${e && e.message ? e.message : e}`);
     if (loading !== token) return;
     loading = null;
-    clear(root).append(h('div', { class: 'pl-empty' }, h('h1', null, 'The mission could not run'), h('p', { class: 'error-text' }, errorText(e)),
-      h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn btn-primary', onclick: () => load(id) }, 'Try again'), h('button', { type: 'button', class: 'btn', onclick: () => navigate('missions') }, 'Back to the library'))));
+    clear(root).append(h('div', { class: 'pl-empty' }, h('h1', null, suspended() ? 'This mission is not recorded here' : 'The mission could not run'), h('p', { class: suspended() ? 'dim' : 'error-text' }, errorText(e)),
+      h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn btn-primary', onclick: () => load(id) }, 'Try again'), h('button', { type: 'button', class: 'btn', onclick: () => navigate('missions') }, 'Back to the missions'))));
     return;
   }
   if (loading !== token) return;
@@ -316,6 +340,12 @@ function runFullName(run) {
 
 const shortId = (run) => String(run.runId).slice(0, 8);
 
+/** Whether what plays was already on file or was computed for this visit. */
+function runKind() {
+  const run = pl.runs[pl.active];
+  return run.recorded ? kindChip('recorded', run.day ? `Recorded ${run.day}` : 'Recorded') : kindChip('science', 'Computed just now');
+}
+
 /** An entry of the Run list: the label, the short id, then the conditions, so a narrow list cuts the conditions and never the id. */
 function runListName(run) {
   return `${run.label} · ${shortId(run)}${runFullName(run) !== run.label ? ` · ${runConditions(run)}` : ''}`;
@@ -352,6 +382,11 @@ function caseChips() {
   }, key === 'ref' ? 'Reference case' : 'Exploratory', several ? `: ${who.join(', ')}` : '')));
 }
 
+/** The line above a curated mission's text when its runs are not of one version; the text of runs played from the Lab or the library is not about their difference. */
+function writtenBefore() {
+  return custom.has(pl.exp.id) ? null : writtenForOneVersion(pl.runs.map((r) => r.record));
+}
+
 function sceneNote() {
   const rocket = pl.kind === 'rocket-3d';
   const note = h('div', { class: ['pl-scene-note', pl.kind === 'ascent' ? 'is-entity' : ''], id: 'pl-scene-note' });
@@ -386,6 +421,7 @@ function cameraButtons() {
 
 function build() {
   const { exp, runs, cursor } = pl;
+  showTogether('mission', runs.map((r) => r.record));
   const rocket = pl.kind === 'rocket-3d';
   const grade = GRADES[exp.grade] || GRADES.demonstration;
   if (pl.unsub) { pl.unsub(); pl.unsub = null; }
@@ -403,7 +439,7 @@ function build() {
       domainName: DOMAIN_NAMES[exp.domain] || exp.domain,
       setView, setActive, navigate, viewSwitch, envSelect, sceneNote, phaseAt, analysisToggle, evidenceOpen,
       runName: (r) => `${runFullName(r)} · ${shortId(r)}`, runId: shortId,
-      badges: () => h('div', { class: 'pl-badges mc-badges' }, h('span', { class: `grade grade-${grade.tone}`, title: grade.text }, grade.label), caseChips()),
+      badges: () => h('div', { class: 'pl-badges mc-badges' }, runKind(), h('span', { class: `grade grade-${grade.tone}`, title: grade.text }, grade.label), caseChips()),
       geoActive: () => wantGeo(),
       geo: () => (wantGeo() && pl.track ? { track: pl.track } : null),
     };
@@ -420,14 +456,16 @@ function build() {
 
   const stage = h('div', { class: 'pl-stage', id: 'pl-stage' });
   const viewport = h('div', { class: ['pl-viewport', rocket ? 'is-3d' : 'is-2d'], id: 'pl-viewport' });
-  const hud = h('div', { class: 'pl-hud', role: 'group', 'aria-label': 'Readouts at the playback time' });
+  const hud = h('div', { class: ['pl-hud', rocket ? 'is-rocket' : 'is-ground'], role: 'group', 'aria-label': 'Readouts at the playback time' });
   const phaseTag = h('div', { class: ['pl-phase', rocket ? '' : 'is-2d'], 'aria-hidden': 'true' });
   const runBar = runs.length > 1 ? h('div', { class: 'pl-runs', role: 'radiogroup', 'aria-label': 'Run shown in the scene' },
-    runs.map((r, i) => h('button', { type: 'button', role: 'radio', class: 'pl-run', 'aria-checked': String(i === pl.active), dataset: { run: String(i) }, onclick: () => setActive(i) },
+    runs.map((r, i) => h('button', { type: 'button', role: 'radio', class: 'pl-run', 'aria-checked': String(i === pl.active), dataset: { run: String(i) }, title: `${runFullName(r)} · ${shortId(r)}`, onclick: () => setActive(i) },
       h('span', { class: 'pl-swatch', style: { background: r.colour } }),
       h('span', { class: 'pl-run-t' },
         h('span', { class: 'pl-run-l' }, r.label),
         runFullName(r) !== r.label ? h('span', { class: 'pl-run-c small' }, ` · ${runConditions(r)}`) : null,
+        // On a short, narrow window the conditions are kept for assistive technology and for the tooltip, and the pill shows their exact count, never a cut list.
+        runFullName(r) !== r.label ? h('span', { class: 'pl-run-n small', 'aria-hidden': 'true' }, ` · ${conditionsBrief(r.record.request, (domainById(r.record.request.domain) || {}).catalog)}`) : null,
         h('span', { class: 'pl-run-id mono small', title: `Run ${r.runId}` }, ` · ${shortId(r)}`),
         h('span', { class: 'pl-run-v small', dataset: { v: String(i) } }))))) : null;
   const note = sceneNote();
@@ -453,9 +491,9 @@ function build() {
   const head = h('header', { class: 'pl-head' },
     h('button', { type: 'button', class: 'pl-back', onclick: () => navigate('missions') }, h('span', { 'aria-hidden': 'true' }, '←'), ' Missions'),
     h('div', { class: 'pl-title' },
-      h('p', { class: 'eyebrow' }, `${DOMAIN_NAMES[exp.domain] || exp.domain} · ${exp.kicker}`),
-      h('h1', null, exp.title)),
-    h('div', { class: 'pl-badges' }, h('span', { class: `grade grade-${grade.tone}`, title: grade.text }, grade.label), caseChips()),
+      h('h1', null, exp.title),
+      h('p', { class: 'pl-by' }, `${DOMAIN_NAMES[exp.domain] || exp.domain}. ${exp.kicker}.`)),
+    h('div', { class: 'pl-badges' }, runKind(), h('span', { class: `grade grade-${grade.tone}`, title: grade.text }, grade.label), caseChips()),
     // Second row: what the player shows on the left, what to do with the run on the right. Each
     // group wraps inside its own row, so no control can sit on top of another at any width.
     h('div', { class: 'pl-toolbar' },
@@ -592,7 +630,7 @@ function onTime(t) {
   if (pl.dom.hud.hidden) { updateTransport(t); return; }
   pl.dom.hud.replaceChildren(
     h('p', { class: 'pl-hud-h' }, h('span', { class: 'pl-swatch', style: { background: run.colour } }), runFullName(run), ph.end && td ? h('span', { class: 'pl-hud-at' }, 'at contact') : null),
-    h('dl', null, readouts(run, t, rocket).map(([k, v, u, kind, title]) => h('div', { class: 'pl-hud-row', title },
+    h('dl', null, readouts(run, t, rocket).map(([k, v, u, kind, title], i) => h('div', { class: ['pl-hud-row', rocket && (i === 3 || i === 4) ? 'is-minor' : ''], title },
       h('dt', null, h('abbr', { class: `kind kind-${kind}`, title: KIND_WORD[kind] }, kind), k),
       h('dd', { class: 'mono' }, v === null ? '—' : typeof v === 'string' ? v : `${hudNum(v)}${u ? ` ${u}` : ''}`)))),
     h('p', { class: 'pl-hud-key' }, 'T true state · E controller estimate · O sensor · D derived'));
@@ -783,7 +821,8 @@ function reveal() {
 }
 
 function tone(status) {
-  if (status === 'success' || status === 'safe' || status === 'pass') return 'ok';
+  if (status === 'held') return 'held';
+  if (status === 'success' || status === 'pass') return 'ok';
   if (status === 'unsafe') return 'bad';
   if (status === 'partial' || status === 'failure' || status === 'fail') return 'warn';
   return 'neutral';
@@ -798,24 +837,26 @@ function runResult(run) {
   const reqs = rec.requirements || [];
   const failed = reqs.filter((q) => q.status === 'fail');
   const missionReqs = reqs.filter((q) => q.category === 'requirement');
-  const metFail = missionReqs.filter((q) => q.status === 'fail');
   const metrics = pl.kind === 'rocket-3d' ? ROCKET_METRICS.map((id) => rec.metrics.find((m) => m.id === id)).filter(Boolean) : [];
   const missionText = requirementWording(rec) || 'no mission requirement listed';
   const sw = safetyWording(rec);
   const safetyText = sw.text;
   // The chip's colour comes from the same reading as its words: a broken rule is never drawn green, an unjudged run is never drawn as a pass.
-  const safetyTone = sw.verdict === 'unsafe' ? 'unsafe' : sw.verdict === 'neutral' ? 'neutral' : 'pass';
+  const safetyTone = sw.verdict;
   return h('div', { class: 'pl-run-result', dataset: { outcome: rec.outcome.code, safety: rec.safety.status } },
     h('p', { class: 'pl-run-name' }, h('span', { class: 'pl-swatch', style: { background: run.colour } }), run.label),
     h('p', { class: 'pl-run-cond small dim', dataset: { run: run.runId, conditions: conditionsName(rec.request, (domainById(rec.request.domain) || {}).catalog) } }, `Conditions: ${conditionsName(rec.request, (domainById(rec.request.domain) || {}).catalog)}`),
     h('p', { class: 'pl-run-head' }, rec.outcome.label),
     h('div', { class: 'pl-verdicts' },
-      verdictChip(missionText, metFail.length ? 'fail' : /not evaluated/.test(missionText) ? 'neutral' : 'pass', 'Mission'),
+      verdictChip(missionText, missionTone(rec), 'Mission'),
       verdictChip(safetyText, safetyTone, 'Safety rules', SAFETY_NOTE)),
+    // The scope of the safety chip, next to it: a mission requirement failed while no safety rule was broken.
+    sw.verdict === 'held' && missionTone(rec) === 'fail' ? h('p', { class: 'pl-fine pl-scope', dataset: { scope: '1' } }, SAFETY_SCOPE) : null,
+    completionFacts(rec) ? h('p', { class: 'pl-run-clause small dim', dataset: { clause: '1' } }, completionFacts(rec).text) : null,
     metrics.length ? h('dl', { class: 'pl-metrics' }, metrics.map((m) => h('div', null, h('dt', null, m.label), h('dd', { class: 'mono' }, m.value === null ? '—' : `${hudNum(m.value)} ${m.unit}`)))) : null,
     failed.length ? h('ul', { class: 'pl-failed' }, failed.map((q) => h('li', null,
       h('button', { type: 'button', class: 'link', title: 'Move the playback to the decisive instant', onclick: () => { if (Number.isFinite(q.t)) { pl.cursor.pause(); pl.cursor.set(q.t); } } }, q.label),
-      (() => { const rv = reqView(q); return h('span', { class: 'small dim', title: rv.full }, ` ${q.category === 'invariant' ? 'safety rule' : 'requirement'}: limit ${rv.limitText}, observed ${rv.obsText}`); })()))) : h('p', { class: 'small ok-text' }, 'Every requirement and safety rule met.'));
+      (() => { const rv = reqView(q); return h('span', { class: 'small dim', title: rv.full }, ` ${q.category === 'invariant' ? 'safety rule' : 'requirement'}: limit ${rv.limitText}, observed ${rv.obsText}`); })()))) : (() => { const nf = noFailureSentence(rec, ['requirement', 'invariant']); return h('p', { class: /^Every /.test(nf) ? 'small ok-text' : 'small dim' }, nf); })());
 }
 
 function changeSummary() {
@@ -828,7 +869,7 @@ function changeSummary() {
       ? `${pl.runs[i].label} stays within ${d.tol} ${d.unit} of ${pl.runs[0].label} for the whole run.`
       : `${pl.runs[i].label} departs from ${pl.runs[0].label} by more than ${d.tol} ${d.unit} at ${timeText(d.t, pl.unit)}.`,
     d.t !== null ? ' ' : null,
-    d.t !== null ? h('button', { type: 'button', class: 'link small', onclick: () => { pl.cursor.pause(); pl.cursor.set(d.t); } }, 'Go there') : null));
+    d.t !== null ? h('button', { type: 'button', class: 'link small', title: 'Move the playback to the instant where the runs part', onclick: () => { pl.cursor.pause(); pl.cursor.set(d.t); } }, `Go to ${timeText(d.t, pl.unit)}`) : null));
   }
   return rows.length ? h('section', { class: 'pl-card' }, h('h2', null, 'Where the runs part'), h('ul', { class: 'pl-list' }, rows),
     h('p', { class: 'pl-fine' }, 'Derived from the recorded true positions, sample by sample. It marks where the motion differs, not why.')) : null;
@@ -843,11 +884,9 @@ function fillResult() {
       h('button', { type: 'button', class: 'btn', dataset: { action: 'reveal' }, onclick: () => revealNow() }, 'Show the result now')));
     return;
   }
-  const reqOnly = pl.runs.some((r) => r.record.safety.status === 'safe' && (r.record.requirements || []).some((q) => q.status === 'fail'));
   const heading = h('h2', { id: 'pl-result-h', tabindex: '-1' }, 'Result');
   pl.dom.resultHeading = heading;
-  clear(live).append(h('section', { class: 'pl-card pl-result', 'aria-labelledby': 'pl-result-h' }, heading, pl.runs.map((r) => runResult(r)),
-    reqOnly ? h('p', { class: 'pl-fine' }, 'A requirement can fail without any safety rule being broken. Mission requirements judge the landing or the goal; safety rules are judged on the true state throughout the run, so a hard or off-target landing can fail a requirement and still break no safety rule.') : null));
+  clear(live).append(h('section', { class: 'pl-card pl-result', 'aria-labelledby': 'pl-result-h' }, heading, pl.runs.map((r) => runResult(r))));
 }
 
 /** What follows the result: where the runs part and why it happened. Empty until the result is shown. */
@@ -857,7 +896,7 @@ function fillAfter() {
   const { demo } = pl;
   const parted = changeSummary();
   if (parted) after.append(parted);
-  after.append(h('section', { class: 'pl-card pl-why' }, h('h2', null, 'Why it happened'), h('p', null, prose(demo.narrative)),
+  after.append(h('section', { class: 'pl-card pl-why' }, h('h2', null, 'Why it happened'), writtenBefore(), h('p', null, prose(demo.narrative)),
     h('details', { class: 'pl-more' }, h('summary', null, 'What the simulator reported'),
       pl.runs.map((r) => h('div', null, h('p', { class: 'small' }, h('b', null, `${r.label}. `), prose(r.record.outcome.explanation)), h('p', { class: 'small dim' }, prose(r.record.safety.explanation)))))));
 }
@@ -871,7 +910,7 @@ function renderSide() {
   side.append(
     // On a short window the objective starts folded, so the result is not pushed below the scene.
     h('details', { class: 'pl-card pl-brief', open: window.innerHeight > 760 },
-      h('summary', null, h('h2', null, 'Objective')), h('p', null, exp.objective),
+      h('summary', null, h('h2', null, 'Objective')), writtenBefore(), h('p', null, exp.objective),
       h('h3', null, 'Watch for'), h('ul', { class: 'pl-list' }, exp.watch.map((w) => h('li', null, w)))),
     pl.dom.live, pl.dom.after);
   fillResult();
@@ -891,7 +930,7 @@ function renderSide() {
 async function renderClaim(host) {
   const { exp } = pl;
   if (!exp.claim) {
-    host.append(h('h2', null, 'Challenge a claim'), h('p', { class: 'small' }, 'This mission is a demonstration with no formal claim attached. Missions marked “Challenge a claim” in the library carry a bounded safety claim that the platform can try to break.'),
+    host.append(h('h2', null, 'Challenge a claim'), h('p', { class: 'small' }, 'This mission is an illustration with no formal claim attached. Missions marked “Challenge a claim” in the library carry a bounded safety claim that the platform can try to break.'),
       h('button', { type: 'button', class: 'link small', onclick: () => navigate('missions', { category: 'claims' }) }, 'Show those missions'));
     return;
   }

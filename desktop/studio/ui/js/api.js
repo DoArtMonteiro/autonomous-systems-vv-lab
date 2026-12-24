@@ -57,6 +57,17 @@ export const api = {
   cinematicStatus: () => invoke('cinematic_status'),
   cinematicInstallFromFile: () => invoke('cinematic_install_from_file'),
   cinematicUninstall: () => invoke('cinematic_uninstall'),
+  // Playable simulation (see src/horizon.rs): an optional, separately installed module. Start and
+  // replay resolve when the simulator window closes.
+  horizonRunning: () => invoke('horizon_running'),
+  horizonState: () => invoke('horizon_state'),
+  horizonImage: (kind, id) => invoke('horizon_image', { kind, id }),
+  horizonStart: (action, choice) => invoke('horizon_start', { action, choice }),
+  horizonReplay: (id) => invoke('horizon_replay', { id }),
+  horizonModuleStatus: () => invoke('horizon_module_status'),
+  horizonModuleInstall: () => invoke('horizon_module_install'),
+  horizonModuleUninstall: () => invoke('horizon_module_uninstall'),
+  horizonGraphics: (preset) => invoke('horizon_graphics', { preset }),
   cinematicLaunch: (runId, envId, display = {}) => invoke('cinematic_launch', { runId, envId, runLabel: display.runLabel ?? null, vehicle: display.vehicle ?? null, exploratory: !!display.exploratory, seed: Number.isInteger(display.seed) && display.seed >= 0 ? display.seed : null, conditions: display.conditions ?? null }),
 };
 

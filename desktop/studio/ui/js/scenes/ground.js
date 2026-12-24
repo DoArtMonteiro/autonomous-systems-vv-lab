@@ -231,8 +231,8 @@ function compare(host, models, colours, labels, cursor) {
   const plotHost = h('div', { class: 'scene-canvas' });
   host.append(
     h('div', { class: 'scene-bar' }, h('h3', null, 'Paths, top view'), h('span', { class: 'dim small' }, 'true path solid, GPS samples as dots; x east, y north, mm')),
-    plotHost,
-    differ ? h('p', { class: 'warn-text small' }, 'The runs have different scene geometry; start, goal and zones are drawn from the first run.') : null);
+    plotHost);
+  if (differ) host.append(h('p', { class: 'warn-text small' }, 'The runs have different scene geometry; start, goal and zones are drawn from the first run.'));
   const plot = new Plot2D(plotHost, {
     equal: true, label: 'Overlaid true paths of the compared runs',
     drawStatic: (ctx, P) => {

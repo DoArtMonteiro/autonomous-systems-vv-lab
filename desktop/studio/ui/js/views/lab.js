@@ -8,9 +8,11 @@ import { h, clear, prose } from '../dom.js';
 import { api } from '../api.js';
 import { domainById, visibleDomains, emit, loadRecord } from '../store.js';
 import { toast, errorText, askConfirm } from '../ui.js';
-import { verdictOfOutcome, faultText, distinguishingLabels, conditionsName } from '../model.js';
+import { verdictOfOutcome, faultText, distinguishingLabels, conditionsName, statusClassOf } from '../model.js';
 import { verdictGlyph } from '../verification.js';
-import { indexNumbers, limitOf, marginOf, unitOf, reqView, reqLabel, safetyWording, SAFETY_NOTE, headlineChange, fmtSig, statusLine, DERIVED_NOTE } from '../requirements.js';
+import { INCLUDED, obtainRun, offWhenSuspended, showTogether, sourcesDiffer, suspended, suspendedNote } from '../runs.js';
+import { kindChip } from '../kinds.js';
+import { indexNumbers, limitOf, marginOf, unitOf, reqView, reqLabel, safetyWording, SAFETY_NOTE, headlineChange, fmtSig, statusLine, DERIVED_NOTE, noFailureSentence } from '../requirements.js';
 
 const REQUEST_SCHEMA = 'vv-run-request.v1';
 const BATCH = 8; // the platform's MAX_COMPARE
@@ -37,9 +39,11 @@ export async function showLab(opts) {
         message: 'The Lab holds a baseline with changes, runs or checks you have made. Starting this vehicle replaces them with a new baseline. Nothing already stored in the library is deleted.',
         confirm: 'Replace it',
       }))) { render(); return; }
-      // The page says what is happening, as a status, while the baseline runs.
-      clear(root).append(h('div', { class: 'lab lab-empty', role: 'status', 'aria-live': 'polite' }, h('p', { class: 'eyebrow' }, 'Experiment Lab'), h('h1', null, 'Simulating the baseline…'),
-        h('p', { class: 'lab-lede' }, 'The platform runs the vehicle as it is defined, on a development seed. That run becomes the baseline every change is compared with.')));
+      // The page says what is happening, as a status, while the baseline runs. The runs held until now are no longer on it.
+      parts = null;
+      showTogether('lab');
+      clear(root).append(h('div', { class: 'lab lab-empty', role: 'status', 'aria-live': 'polite' }, h('h1', null, suspended() ? 'Opening the baseline…' : 'Simulating the baseline…'),
+        h('p', { class: 'lab-lede' }, suspended() ? 'Looking for a stored run of this vehicle as it is defined.' : 'The platform runs the vehicle as it is defined, on a development seed. That run becomes the baseline every change is compared with.')));
       await startDefault(d, null, opts.scenario, opts.open);
       return;
     }
@@ -202,8 +206,9 @@ async function runExperiment() {
   lab.busy = 'run';
   render();
   try {
-    await api.validate(req);
-    const out = await api.run(req);
+    // The host's validation belongs to an execution, which a suspended build refuses; a lookup needs none.
+    if (!suspended()) await api.validate(req);
+    const out = await obtainRun(req, lab.base.record);
     await tag(out.run_id, out.reused, `Derived from run ${lab.base.id}. Changes: ${changes().join('; ') || 'none'}.`);
     emit('runs-changed');
     lab.exp = { id: out.run_id, record: await loadIndexed(out.run_id), reused: out.reused };
@@ -272,7 +277,7 @@ let parts = null;
 function render() {
   if (!root) return;
   clear(root);
-  if (!lab || !catalog()) { parts = null; renderEmpty(); return; }
+  if (!lab || !catalog()) { parts = null; showTogether('lab'); renderEmpty(); return; }
   const sc = scenarioSpec();
   const rec = lab.base.record;
   const cat = catalog();
@@ -281,9 +286,9 @@ function render() {
   root.append(h('div', { class: 'lab' },
     h('header', { class: 'lab-head' },
       h('div', null,
-        h('p', { class: 'eyebrow' }, `Experiment Lab · ${domain().manifest.name}`),
         h('h1', null, 'What would change this outcome?'),
-        h('p', { class: 'lab-lede' }, 'Change a condition the model defines, run a new simulation and compare it with the run you started from. Each run is recomputed and judged on its own; nothing in the baseline record is edited.')),
+        h('p', { class: 'lab-lede' }, suspended() ? 'Change a condition the model defines and compare the stored run that has it with the run you started from. Nothing in the baseline record is edited.' : 'Change a condition the model defines, run a new simulation and compare it with the run you started from. Each run is recomputed and judged on its own; nothing in the baseline record is edited.'),
+        suspendedNote('Change a condition to see whether a stored run already has it.')),
       h('div', { class: 'lab-head-tags' },
         exploratory ? h('span', { class: 'lab-tag lab-tag-exp', title: 'Values outside the pre-registered configuration. Results are exploratory and are not evidence for any pre-registered claim.' }, 'Exploratory') : null,
         sc ? h('span', { class: 'lab-tag' }, sc.label) : null)),
@@ -295,13 +300,13 @@ function render() {
 
 function renderEmpty() {
   const doms = visibleDomains().filter((d) => d.catalog);
-  root.append(h('div', { class: 'lab lab-empty' },
-    h('p', { class: 'eyebrow' }, 'Experiment Lab'),
-    h('h1', null, 'Start from a run'),
-    h('p', { class: 'lab-lede' }, 'Pick a vehicle in the hangar, open a mission or a stored run and choose “Open in Experiment Lab”, or start from the default conditions of a domain. The Lab keeps that run as the baseline and compares every new run with it.'),
-    h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn btn-primary', onclick: () => navigate('vehicles') }, 'Choose a vehicle'),
-      doms.map((d) => h('button', { type: 'button', class: 'btn', onclick: (e) => startDefault(d, e.currentTarget) }, `Default run: ${d.manifest.name}`)),
-      h('button', { type: 'button', class: 'btn btn-quiet', onclick: () => navigate('library') }, 'Choose a stored run'))));
+  root.append(h('div', { class: 'page' },
+    h('div', { class: 'page-head' }, h('h1', null, 'Experiment with one change'), h('p', null, 'Start from one run. It becomes the baseline, and every run after a change is compared with it.')),
+    suspendedNote('Start from a stored run to see its conditions and requirements.'),
+    suspended() ? h('ul', { class: 'open-list' }, INCLUDED.map((x) => h('li', null, h('button', { type: 'button', class: 'open-row', dataset: { included: x.id }, onclick: () => navigate('lab', { runId: x.id }) }, h('b', null, x.title), h('span', null, x.summary), kindChip('recorded', 'Included'))))) : null,
+    h('div', { class: 'row' }, suspended() ? h('button', { type: 'button', class: 'btn btn-primary', onclick: () => navigate('library', { tab: 'runs' }) }, 'Choose a stored run') : h('button', { type: 'button', class: 'btn btn-primary', onclick: () => navigate('vehicles') }, 'Choose a vehicle'),
+      suspended() ? null : doms.map((d) => h('button', { type: 'button', class: 'btn', onclick: (e) => startDefault(d, e.currentTarget) }, `Default run: ${d.manifest.name}`)),
+      suspended() ? null : h('button', { type: 'button', class: 'btn btn-quiet', onclick: () => navigate('library', { tab: 'runs' }) }, 'Choose a stored run'))));
 }
 
 async function startDefault(d, btn, scenarioId, openGroup) {
@@ -313,7 +318,7 @@ async function startDefault(d, btn, scenarioId, openGroup) {
   // one finishing late must not replace the vehicle the person has since chosen.
   const mine = ++requestToken;
   try {
-    const out = await api.run(req);
+    const out = await obtainRun(req);
     emit('runs-changed');
     const record = await loadIndexed(out.run_id);
     if (mine !== requestToken) return;
@@ -377,7 +382,7 @@ function renderBase(rec) {
             m === null ? null : h('span', { class: 'lab-req-m small' }, `${rv.numeric ? `${fmtSig(Math.abs(rv.margin))} ${rv.unit}` : `${fmtSig(Math.abs(m))} ${unitOf(r)}`} ${(rv.numeric ? rv.margin : m) >= 0 ? 'inside' : 'beyond'} the limit`)));
         })),
         h('p', { class: 'small dim' }, 'Margins are the numbers the domain publishes with the record; where it publishes none they are read from the expected and observed text, and a requirement made of several quantities shows no margin. Select a requirement to highlight the parameters the domain lists for it.'))
-      : h('p', { class: 'lab-allmet' }, 'Every requirement met. Try a harder condition to find where this configuration stops meeting them.'),
+      : h('p', { class: 'lab-allmet' }, `${noFailureSentence(rec, ['requirement'])} Try a harder condition to find where this configuration stops meeting them.`),
     h('div', { class: 'row lab-base-actions' },
       h('button', { type: 'button', class: 'btn btn-quiet', onclick: () => navigate('run', { runId: lab.base.id }) }, 'Analyse the baseline')),
     h('details', { class: 'lab-model' }, h('summary', null, 'Model and its limits'), h('p', { class: 'small' }, prose(domain().manifest.model_validity))));
@@ -481,7 +486,7 @@ function renderEdit(cat, sc) {
     const open = g === lab.openGroup || list.some((p) => (p.group !== 'Requirements' && (p.influences || []).some((id) => lab.focus.has(id))) || (lab.form.params[p.id] ?? p.default) !== paramValue(base, p));
     el.append(h('details', { class: 'lab-group', open },
       h('summary', null, g, h('span', { class: 'dim small' }, ` · ${list.length}`)),
-      g === 'Requirements' ? h('p', { class: 'small lab-judge' }, 'These change only how a run is judged. The flight is the same; a requirement made easier is not a better landing.') : null,
+      g === 'Requirements' ? h('p', { class: 'small lab-judge' }, 'These change only how a run is judged. They are not inputs of the flight; a requirement made easier is not a better landing.') : null,
       list.map((p) => field(p, cat, base))));
   }
 
@@ -489,15 +494,18 @@ function renderEdit(cat, sc) {
   el.append(h('div', { class: 'lab-run-bar' },
     h('p', { class: 'small', id: 'lab-run-why' }, diff.length ? `${diff.length} change${diff.length > 1 ? 's' : ''} from the baseline` : 'Change one condition first'),
     diff.length ? h('button', { type: 'button', class: 'btn btn-quiet', onclick: () => { startFrom(lab.base.id, lab.base.record); render(); } }, 'Reset all') : null,
-    h('button', { type: 'button', class: ['btn', 'btn-primary', lab.busy === 'run' ? 'is-busy' : ''], id: 'lab-run', 'aria-describedby': 'lab-run-why', disabled: !!lab.busy || !diff.length, onclick: runExperiment }, 'Run experiment')));
+    h('button', { type: 'button', class: ['btn', 'btn-primary', lab.busy === 'run' ? 'is-busy' : ''], id: 'lab-run', 'aria-describedby': 'lab-run-why', disabled: !!lab.busy || !diff.length, onclick: runExperiment }, suspended() ? 'Find a stored run' : 'Run experiment')));
 }
 
 function renderResult() {
   if (!parts) return;
+  // Everything on the page is read against the baseline: the experiment, the other seeds and the sweep.
+  const { exp, gen, sweep } = lab;
+  showTogether('lab', [lab.base.record, exp && exp.record, ...((gen && gen.base) || []), ...((gen && gen.exp) || []), ...((sweep && sweep.records) || [])]);
   const el = clear(parts.result);
   el.append(h('p', { class: 'lab-h' }, 'Result'));
   if (!lab.exp) {
-    el.append(h('p', { class: 'small dim' }, 'Run the experiment to see the new verdicts beside the baseline. The new run is a full simulation with its own record; the platform reuses a stored run only when the request is identical.'));
+    el.append(h('p', { class: 'small dim' }, suspended() ? 'The verdicts of the stored run appear here beside the baseline.' : 'Run the experiment to see the new verdicts beside the baseline. The new run is a full simulation with its own record; the platform reuses a stored run only when the request is identical.'));
   } else {
     renderComparison(el);
   }
@@ -546,8 +554,8 @@ function renderComparison(el) {
   headlineLine(a, b),
   h('p', { class: 'small dim lab-separate' }, SAFETY_NOTE),
   h('p', { class: 'lab-why' }, summary.length ? `The experiment ${summary.join(' and ')}.` : 'The same requirements pass and fail as in the baseline; the margins below show how far each moved.',
-    judgingOnly ? ' Only a requirement limit changed: the flight is identical and only the judgement moved.' : ''),
-  lab.exp.reused ? h('p', { class: 'small dim' }, 'An identical request was already in the library, so its stored run is shown; it was computed by the same simulator.') : null,
+    judgingOnly && !sourcesDiffer([a, b]) ? ' Only a requirement limit changed: the flight is identical and only the judgement moved.' : ''),
+  lab.exp.reused ? h('p', { class: 'small dim' }, 'A run with these conditions was already recorded on this computer and is shown here. Nothing was computed.') : null,
   h('div', { class: 'lab-diff' }, h('p', { class: 'lab-h2' }, 'What was changed'), h('ul', null, diff.map((d) => h('li', { class: 'small' }, d.text, d.judging ? h('span', { class: 'dim' }, ' (judging only)') : null)))),
   h('div', { class: 'lab-table-wrap' }, h('table', { class: 'grid-table lab-table' },
     h('thead', null, h('tr', null, h('th', null, 'Requirement'), h('th', null, 'Limit'), h('th', null, 'Baseline'), h('th', null, 'Experiment'), h('th', null, 'Margin change'))),
@@ -557,14 +565,14 @@ function renderComparison(el) {
       const vb = rb ? reqView(rb) : null;
       const delta = va && vb && va.numeric && vb.numeric ? vb.margin - va.margin : null;
       // Each cell: the verdict, the observed value and its margin to the limit, not only Pass or Fail.
-      const cell = (x, v) => (x ? h('td', { class: ['mono', 'small', `st-${x.status}`], title: v.full }, h('span', { class: 'lab-cell-v' }, `${x.status === 'pass' ? '✓' : x.status === 'fail' ? '✕' : '·'} ${v.obsText}`), v.marginText ? h('span', { class: 'lab-cell-m dim' }, v.marginDerived ? h('abbr', { class: 'kind kind-D', title: DERIVED_NOTE }, 'D') : null, v.marginDerived ? ' ' : null, `margin ${v.marginText}`) : null) : h('td', null, '–'));
+      const cell = (x, v) => (x ? h('td', { class: ['mono', 'small', `st-${statusClassOf(x)}`], title: v.full }, h('span', { class: 'lab-cell-v' }, `${x.status === 'pass' ? '✓' : x.status === 'fail' ? '✕' : '·'} ${v.obsText}`), v.marginText ? h('span', { class: 'lab-cell-m dim' }, v.marginDerived ? h('abbr', { class: 'kind kind-D', title: DERIVED_NOTE }, 'D') : null, v.marginDerived ? ' ' : null, `margin ${v.marginText}`) : null) : h('td', null, '–'));
       // A requirement made of several quantities has a sentence, not a number: it takes a row of its own.
       if (va && vb && !va.numeric && !vb.numeric) {
         const mark = (x) => (x.status === 'pass' ? '✓' : x.status === 'fail' ? '✕' : '·');
         return [h('tr', { class: ['lab-composite', ra && rb && ra.status !== rb.status ? 'is-flip' : ''], dataset: { req: r.id } }, h('td', { colspan: '5', title: vb.full },
           h('b', null, reqLabel(r)), h('span', { class: 'dim small' }, ` · ${vb.limitText}`),
-          h('div', { class: ['lab-comp-line', `st-${ra.status}`] }, h('span', { class: 'dim small' }, 'Baseline '), `${mark(ra)} ${va.obsText}`),
-          h('div', { class: ['lab-comp-line', `st-${rb.status}`] }, h('span', { class: 'dim small' }, 'Experiment '), `${mark(rb)} ${vb.obsText}`)))];
+          h('div', { class: ['lab-comp-line', `st-${statusClassOf(ra)}`] }, h('span', { class: 'dim small' }, 'Baseline '), `${mark(ra)} ${va.obsText}`),
+          h('div', { class: ['lab-comp-line', `st-${statusClassOf(rb)}`] }, h('span', { class: 'dim small' }, 'Experiment '), `${mark(rb)} ${vb.obsText}`)))];
       }
       return h('tr', { class: ra && rb && ra.status !== rb.status ? 'is-flip' : '', dataset: { req: r.id } },
         h('td', { title: (vb || va).full }, reqLabel(r)),
@@ -632,8 +640,8 @@ function renderGeneralisation(el) {
     return;
   }
   if (!g) {
-    box.append(h('p', { class: 'small dim' }, 'Runs the baseline conditions and your conditions on the same development seeds from 5000 upward. Protected seeds are never used.'),
-      h('div', { class: 'row' }, [8, 16, 32].map((n) => h('button', { type: 'button', class: 'btn', dataset: { seeds: n }, 'aria-describedby': 'lab-seeds-why', disabled: !!lab.busy || !changes().length, onclick: () => checkSeeds(n) }, `${n} seeds`))),
+    add(box, h('p', { class: 'small dim' }, 'Runs the baseline conditions and your conditions on the same development seeds from 5000 upward. Protected seeds are never used.'),
+      h('div', { class: 'row' }, [8, 16, 32].map((n) => h('button', { type: 'button', class: 'btn', dataset: { seeds: n }, 'aria-describedby': 'lab-seeds-why', disabled: !!lab.busy || !changes().length, onclick: () => checkSeeds(n) }, `${n} seeds`)).map(offWhenSuspended)),
       !changes().length ? h('p', { class: 'small dim', id: 'lab-seeds-why' }, lab.exp ? 'The conditions are back at the baseline: change one condition first.' : 'Run an experiment first.') : null);
     return;
   }
@@ -653,15 +661,14 @@ function renderGeneralisation(el) {
   const fb = failsBy(g.base);
   const fe = failsBy(g.exp);
   const labels = [...new Set([...fb.keys(), ...fe.keys()])];
-  add(box, 
+  add(box, h('p', { class: 'lab-gen-caveat', dataset: { caveat: '1' } }, `An estimate on ${n} development seeds of an idealised model: not a reliability figure, and it does not validate the change.`),
     h('div', { class: 'lab-gen' },
-      h('div', null, h('p', { class: 'lab-gen-n' }, `${kb}/${n}`), h('p', { class: 'small' }, `baseline conditions meet every requirement and safety rule (95 % interval ${lb.toFixed(0)} to ${ub.toFixed(0)} %)`)),
-      h('div', null, h('p', { class: 'lab-gen-n' }, `${ke}/${n}`), h('p', { class: 'small' }, `your conditions meet every requirement and safety rule (95 % interval ${le.toFixed(0)} to ${ue.toFixed(0)} %)`))),
+      h('div', null, h('p', { class: 'lab-gen-n' }, `${kb}/${n} seeds`), h('p', { class: 'small' }, `with the baseline conditions meet every requirement and safety rule (95 % interval ${lb.toFixed(0)} to ${ub.toFixed(0)} %)`)),
+      h('div', null, h('p', { class: 'lab-gen-n' }, `${ke}/${n} seeds`), h('p', { class: 'small' }, `with your conditions meet every requirement and safety rule (95 % interval ${le.toFixed(0)} to ${ue.toFixed(0)} %)`))),
     h('p', { class: 'small' }, `Seed by seed: ${better} improved, ${worse} got worse, ${n - better - worse} unchanged. Seeds ${g.seeds[0]} to ${g.seeds[n - 1]}.`),
     labels.length ? h('table', { class: 'grid-table lab-table' }, h('thead', null, h('tr', null, h('th', null, 'Requirement not met'), h('th', null, 'Baseline runs'), h('th', null, 'Your runs'))),
       h('tbody', null, labels.map((l) => h('tr', null, h('td', null, l), h('td', { class: 'mono' }, String(fb.get(l) || 0)), h('td', { class: 'mono' }, String(fe.get(l) || 0)))))) : null,
     g.errors.length ? h('p', { class: 'small error-text' }, `${g.errors.length} run${g.errors.length > 1 ? 's' : ''} could not be computed: ${g.errors[0]}`) : null,
-    h('p', { class: 'small dim' }, `An estimate on ${n} development seeds of this idealised model. It is not a reliability figure and does not validate the change.`),
     h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn btn-quiet', onclick: () => { lab.gen = null; renderResult(); } }, 'Clear')));
 }
 
@@ -686,7 +693,7 @@ function renderSweepBox(el) {
   const k = h('select', { class: 'select select-sm', 'aria-label': 'Number of values' }, [5, 7, 9].map((x) => h('option', { value: x, selected: x === 7 }, `${x} values`)));
   box.append(h('p', { class: 'small dim' }, 'Runs your current conditions with one parameter stepped across a range, on the same seed. It shows a trend on one seed, not an optimum.'),
     h('div', { class: 'row lab-sweep-ctl' }, sel, from, h('span', { class: 'dim' }, 'to'), to, k,
-      h('button', { type: 'button', class: 'btn', id: 'lab-sweep-run', disabled: !!lab.busy, onclick: () => {
+      h('button', { type: 'button', class: 'btn', id: 'lab-sweep-run', disabled: !!lab.busy || suspended(), onclick: () => {
         const s = specOf();
         const a = Math.min(s.max, Math.max(s.min, Number(from.value)));
         const b = Math.min(s.max, Math.max(s.min, Number(to.value)));
@@ -709,7 +716,7 @@ function sweepResult(sw, cat) {
       return h('tr', { class: passes(rec) ? 'is-pass' : '' },
         h('td', { class: 'mono' }, h('button', { type: 'button', class: 'link mono', title: 'Use this value in the experiment', onclick: () => { if (v === spec.default) delete lab.form.params[spec.id]; else lab.form.params[spec.id] = v; render(); } }, fmt(v, 6))),
         h('td', null, rec.outcome.label),
-        reqIds.map((id) => { const q = rec.requirements.find((r) => r.id === id); const rv = q ? reqView(q) : null; return h('td', { class: ['mono', 'small', q ? `st-${q.status}` : ''], title: rv ? rv.full : '' }, rv ? rv.obsText : '–'); }));
+        reqIds.map((id) => { const q = rec.requirements.find((r) => r.id === id); const rv = q ? reqView(q) : null; return h('td', { class: ['mono', 'small', q ? `st-${statusClassOf(q)}` : ''], title: rv ? rv.full : '' }, rv ? rv.obsText : '–'); }));
     }))));
   const target = reqIds.find((id) => sw.records.some((r) => r && r.requirements.find((q) => q.id === id && marginOf(q) !== null)));
   return h('div', null, target ? sweepChart(sw, spec, target, label(target)) : null, table,

@@ -279,6 +279,7 @@ impl Platform {
     }
 
     pub fn run(&self, request: &RunRequest) -> Result<RunOutcome, PlatformError> {
+        crate::stream_guard::check_execution().map_err(|why| PlatformError::Invalid(why.into()))?;
         let normal = self.validate(request)?;
         self.run_validated(&normal)
     }
@@ -367,6 +368,7 @@ impl Platform {
         &self,
         requests: &[RunRequest],
     ) -> Result<Vec<Result<RunOutcome, PlatformError>>, PlatformError> {
+        crate::stream_guard::check_execution().map_err(|why| PlatformError::Invalid(why.into()))?;
         if requests.is_empty() || requests.len() > MAX_COMPARE {
             return Err(PlatformError::Invalid(format!(
                 "a comparison runs 1 to {MAX_COMPARE} requests"
@@ -408,6 +410,7 @@ impl Platform {
 
     /// Platform checks on the stored files, then the host replay, which recomputes the run.
     pub fn replay(&self, run_id: &str) -> Result<ReplayReport, PlatformError> {
+        crate::stream_guard::check_execution().map_err(|why| PlatformError::Invalid(why.into()))?;
         let record = self.record(run_id)?;
         let dir = self
             .library
@@ -521,6 +524,7 @@ impl Platform {
         run_id: &str,
         choose: impl FnOnce(&str) -> Option<PathBuf>,
     ) -> Result<Option<PathBuf>, PlatformError> {
+        crate::stream_guard::check_execution().map_err(|why| PlatformError::Invalid(why.into()))?;
         let record = self.record(run_id)?;
         let replay = self.replay(run_id)?;
         let dir = self

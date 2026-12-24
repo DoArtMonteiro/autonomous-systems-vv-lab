@@ -1,0 +1,11 @@
+V&V Lab Studio: terms of the project's own code
+
+No licence has been stated yet for this project as a whole. The Cargo manifest of the desktop
+programs (desktop/Cargo.toml) declares MIT for those programs; the other programs here declare
+none. The separate Cinematic module, which is not part of this installer, declares MIT for the
+files it ships.
+
+Third-party software and data keep their own terms, whatever the project chooses for its own code:
+
+  THIRD-PARTY.txt, rust-library.html, webview2-sdk.txt, webview2-rs.txt, nsis.txt   software
+  environments/NOTICE.md, in the program's folder                                  geographic data

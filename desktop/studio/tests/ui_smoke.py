@@ -11,9 +11,11 @@ Usage (from the repository root, after `cargo build -p vv-studio` in desktop/):
 
     python desktop/studio/tests/ui_smoke.py [--exe PATH] [--domains DIR] [--shots DIR] [--port N]
 
-Against the installed application, using the domain hosts installed next to it:
+Owner only, audited as safe in this mode (the suite never starts or reads the Cinematic module): against the installed
+application, using the domain hosts installed next to it. The library, the preferences and the WebView2 profile are
+scratch folders; the Cinematic module folder resolves to the installed profile. Not for development:
 
-    python desktop/studio/tests/ui_smoke.py --exe "%LOCALAPPDATA%\VV Lab Studio\vv-studio.exe" --domains ""
+    python desktop/studio/tests/ui_smoke.py --exe "%LOCALAPPDATA%\VV Lab Studio\vv-studio.exe" --owner-allow-release-exe --domains ""
 
 `--domains ""` leaves VVLAB_DOMAINS unset, so the studio uses its own resource directory.
 Window sizes are set on the real window (Tauri setSize); DevTools viewport emulation is used only
@@ -33,6 +35,9 @@ import traceback
 import urllib.request
 
 from playwright.sync_api import sync_playwright
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import studio_launch  # noqa: E402
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 
@@ -494,7 +499,7 @@ def challenge(s, title, timeout):
     s.wait("document.querySelector('#view-discover .dl-cta')", what="claim view")
     t0 = time.time()
     s.page.click("#view-discover .dl-cta")
-    s.wait("document.querySelector('#view-discover .dl-tiles') && /Recomputed|A check failed/.test(document.querySelector('#view-discover .dl-tiles').innerText)",
+    s.wait("document.querySelector('#view-discover .dl-axes') && /Recomputed by this build|Not reproducible|Withdrawn/.test(document.querySelector('#view-discover .dl-axes').innerText)",
            timeout=timeout, what=f"investigation and recomputation of {title}")
     time.sleep(0.8)
     return time.time() - t0
@@ -517,7 +522,8 @@ def discovery_journeys(s, library):
     # Ground claim: fast, cross-domain.
     secs = challenge(s, "Corridor safety under GPS noise", 240)
     tiles = text_of(s, "#view-discover .dl-tile")
-    check("discover corridor: investigated and recomputed in the app", "Recomputed, every check passed" in tiles, f"{secs:.1f} s; {tiles[:300]}")
+    axes = text_of(s, "#view-discover .dl-axes")
+    check("discover corridor: investigated and recomputed in the app", "Recomputed by this build" in axes, f"{secs:.1f} s; {axes[:300]}")
     check("discover corridor: claim refuted", "Refuted" in tiles, tiles[:300])
     check("discover corridor: mechanism supported, 250 mm radius effective, 10 mm radius leaves counterexamples",
           "Experimentally supported" in tiles and "Effective, no regression observed" in tiles and "Effective, residual counterexamples" in tiles, tiles[:400])
@@ -529,7 +535,7 @@ def discovery_journeys(s, library):
     # Rocket flagship.
     secs = challenge(s, "G3 under a late GNSS bias", 300)
     tiles = text_of(s, "#view-discover .dl-tile")
-    check("discover G3: investigated and recomputed in the app", "Recomputed, every check passed" in tiles, f"{secs:.1f} s")
+    check("discover G3: investigated and recomputed in the app", "Recomputed by this build" in text_of(s, "#view-discover .dl-axes"), f"{secs:.1f} s")
     check("discover G3: claim refuted", "Refuted" in tiles, tiles[:300])
     mech = text_of(s, "#view-discover .dl-hyp")
     check("discover G3: rule-1 non-engagement supported, both pathway rivals contradicted",
@@ -542,7 +548,7 @@ def discovery_journeys(s, library):
           "registered conditions" in summary and "fresh seeds" in summary and "R5 position" in summary, summary)
     check("discover G3: belief and truth drawn apart", s.js("document.querySelectorAll('#view-discover .dl-chart canvas').length >= 5"))
     s.both("m13-g3-overview")
-    s.page.click("#view-discover .dl-story-step:has-text('Envelope')")
+    s.page.click("#view-discover .dl-story-step:has-text('Limits')")
     time.sleep(0.8)
     s.shot("m13-g3-envelope-dark")
     s.page.click("#view-discover .dl-seg-b:has-text('with threshold-1m')")
@@ -550,7 +556,7 @@ def discovery_journeys(s, library):
     check("discover G3: the 1 m threshold envelope shows fixed cells and no broken cell",
           s.js("document.querySelectorAll('#view-discover .dl-cell.d-broken').length === 0"))
     s.shot("m13-g3-envelope-threshold-1m-dark")
-    for step, name in [("Counterexample", "m13-g3-counterexample-dark"), ("Cause", "m13-g3-cause-dark"), ("Mitigation", "m13-g3-mitigation-dark"), ("Evidence", "m13-g3-evidence-dark")]:
+    for step, name in [("Counterexample", "m13-g3-counterexample-dark"), ("Cause", "m13-g3-cause-dark"), ("Mitigation", "m13-g3-mitigation-dark"), ("Reproduce", "m13-g3-evidence-dark")]:
         s.page.click(f"#view-discover .dl-story-step:has-text('{step}')")
         time.sleep(0.8)
         s.shot(name)
@@ -571,7 +577,7 @@ def discovery_journeys(s, library):
     s.page.click("#view-discover .dl-list[aria-label='Investigations'] .dl-item:has-text('G3 under a late GNSS bias')")
     s.wait("document.querySelector('#view-discover .dl-tiles')")
     s.page.click("#view-discover button:has-text('Recompute from scratch')")
-    s.wait("document.querySelector('#view-discover .dl-tiles') && /A check failed/.test(document.querySelector('#view-discover .dl-tiles').innerText)", timeout=300, what="failed recomputation")
+    s.wait("document.querySelector('#view-discover .dl-axes') && /Withdrawn/.test(document.querySelector('#view-discover .dl-axes').innerText)", timeout=300, what="failed recomputation")
     bad = text_of(s, "#view-discover .dl-checks li.bad b")
     check("discover: a tampered package fails recomputation in the app, naming the checks", "manifest" in bad and "findings" in bad, bad)
     tiles = text_of(s, "#view-discover .dl-tile")
@@ -590,14 +596,13 @@ def main():
     ap.add_argument("--shots", default=os.path.join(REPO, "docs", "images", "m11-studio"))
     ap.add_argument("--port", type=int, default=9222)
     ap.add_argument("--keep-library", action="store_true")
+    studio_launch.add_arguments(ap)
     a = ap.parse_args()
     a.exe = os.path.expandvars(a.exe)
     if not os.path.isfile(a.exe):
         print(f"studio executable not found: {a.exe} (build it with `cargo build -p vv-studio` in desktop/)")
         return 2
     os.makedirs(a.shots, exist_ok=True)
-    library = tempfile.mkdtemp(prefix="vv-studio-ui-")
-    config = tempfile.mkdtemp(prefix="vv-studio-ui-config-")
     env = dict(os.environ)
     env.pop("VVLAB_DOMAINS", None)
     env.pop("VVLAB_EXTRA_DOMAINS", None)
@@ -607,16 +612,20 @@ def main():
         root = os.path.dirname(os.path.abspath(a.domains))
         env["VVLAB_EXEC"] = os.path.join(root, "engines", "vv-exec.exe")
         env["VVLAB_CLAIMS"] = os.path.join(root, "discovery", "claims")
+        env["VVLAB_EVIDENCE"] = os.path.join(root, "discovery", "evidence")
     else:
         env.pop("VVLAB_EXEC", None)
         env.pop("VVLAB_CLAIMS", None)
-    env["VVLAB_LIBRARY"] = library
-    env["VVLAB_CONFIG"] = config
-    print(f"exe {a.exe}\ndomains {a.domains or '(installed resource directory)'}\nlibrary {library}\nconfig {config}")
+        env.pop("VVLAB_EVIDENCE", None)
     env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = f"--remote-debugging-port={a.port}"
-    # A running instance would swallow the launch (single-instance plugin) and keep its own library.
-    subprocess.run(["taskkill", "/F", "/IM", os.path.basename(a.exe)], capture_output=True)
-    proc = subprocess.Popen([a.exe], env=env)
+    # A running instance of this executable would swallow the launch (single-instance plugin) and
+    # keep its own library: the helper refuses to start, it never kills it.
+    proc = studio_launch.launch(a.exe, env, a.port, allow_release=a.owner_allow_release_exe, wait_seconds=0)
+    # The library and the configuration are folders of this launch's token directory (a development
+    # Studio refuses any other): read them from the plan.
+    library = proc.launch_plan.env["VVLAB_LIBRARY"]
+    config = proc.launch_plan.env["VVLAB_CONFIG"]
+    print(f"exe {a.exe}\ndomains {a.domains or '(installed resource directory)'}\nlibrary {library}\nconfig {config}")
     page = None
     try:
         for _ in range(120):
@@ -660,11 +669,13 @@ def main():
                     pass
             check("no script error in the page", not console_errors, "; ".join(console_errors[:5]))
     finally:
-        proc.kill()
+        if a.keep_library and os.path.isdir(library):
+            # stop() removes the token directory; keep a copy of the library for inspection.
+            kept = tempfile.mkdtemp(prefix="vv-studio-ui-kept-")
+            shutil.copytree(library, os.path.join(kept, "library"), dirs_exist_ok=True)
+            print(f"library kept in {kept}")
+        studio_launch.stop(proc)
         proc.wait(timeout=10)
-        if not a.keep_library:
-            shutil.rmtree(library, ignore_errors=True)
-            shutil.rmtree(config, ignore_errors=True)
     for req, method, reached in sizing:
         print(f"window {req}: {method} ({reached})")
     failed = [r for r in results if not r[1]]

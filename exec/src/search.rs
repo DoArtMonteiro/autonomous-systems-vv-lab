@@ -173,7 +173,7 @@ impl SearchSpec {
         if self.seed_pool.low > self.seed_pool.high {
             return Err("seed_pool.low must not exceed seed_pool.high".into());
         }
-        crate::seeds::check_span(domain.protected(), self.seed_pool.low, self.seed_pool.high)?;
+        crate::policy::refuse_protected(self.seed_pool.low, self.seed_pool.high)?;
         if !(1..=MAX_BUDGET).contains(&self.budget) {
             return Err(format!("budget must be in [1, {MAX_BUDGET}]"));
         }
@@ -771,6 +771,7 @@ pub fn parse_log(text: &str) -> Result<Vec<Evaluation>, String> {
 /// with the canonical validation, before any search.
 pub fn load(spec_bytes: &[u8], base_bytes: &[u8]) -> Result<(SearchSpec, Value), String> {
     let spec = SearchSpec::parse(spec_bytes)?;
+    autonomous_systems_vv_lab::stream_guard::check_derivation()?;
     let base: Value =
         serde_json::from_slice(base_bytes).map_err(|e| format!("base case is not JSON: {e}"))?;
     let domain = spec.domain()?;
@@ -807,6 +808,7 @@ pub fn execute(
     out: &Path,
     threads: usize,
 ) -> Result<SearchResult, String> {
+    autonomous_systems_vv_lab::stream_guard::check_execution()?;
     crate::engine::guard_output(out)?;
     if out.exists() {
         return Err(format!("{} already exists", out.display()));
@@ -943,16 +945,39 @@ fn same_json(a: &Value, b: &Value) -> bool {
 /// seed, and every repetition is searched again from scratch; both must match the stored log and
 /// summary. Nothing stored is trusted.
 pub fn verify(out: &Path, threads: usize) -> Result<SearchVerification, String> {
+    autonomous_systems_vv_lab::stream_guard::check_execution()?;
     let spec_bytes = read_capped(&out.join("spec.json"), MAX_SPEC_BYTES)?;
     let base_bytes = read_capped(&out.join("base-case.json"), MAX_CASE_BYTES)?;
-    let log_bytes = fs::read(out.join("evaluations.jsonl")).map_err(|e| e.to_string())?;
+    verify_inputs(out, threads, &spec_bytes, &base_bytes)
+}
+
+/// Replays the inputs already checked at the command boundary.
+pub fn verify_inputs(
+    out: &Path,
+    threads: usize,
+    spec_bytes: &[u8],
+    base_bytes: &[u8],
+) -> Result<SearchVerification, String> {
+    autonomous_systems_vv_lab::stream_guard::check_execution()?;
+    let log_bytes = read_capped(&out.join("evaluations.jsonl"), 512 * 1024 * 1024)?;
     let stored: SearchResult =
         serde_json::from_slice(&read_capped(&out.join("search.json"), 256 * 1024 * 1024)?)
             .map_err(|e| format!("search.json: {e}"))?;
-    let (spec, base) = load(&spec_bytes, &base_bytes)?;
+    let (spec, base) = load(spec_bytes, base_bytes)?;
     let domain = spec.domain()?;
     let text = String::from_utf8(log_bytes.clone()).map_err(|_| "log is not UTF-8")?;
     let logged = parse_log(&text)?;
+    if logged.len() as u64
+        > u64::from(spec.repetitions)
+            * (u64::from(spec.budget) + MAX_MINIMISED as u64 * u64::from(spec.minimise_budget))
+        || logged.iter().any(|e| {
+            !(spec.seed_pool.low..=spec.seed_pool.high).contains(&e.seed)
+                || e.q.len() != spec.parameters.len()
+                || e.q.iter().any(|&v| v > Q)
+        })
+    {
+        return Err("evaluation log exceeds the authorised search scope".into());
+    }
     let nominal_q = nominal(&base, &spec.parameters)?;
     let ctx = Context {
         spec: &spec,
@@ -1017,8 +1042,8 @@ pub fn verify(out: &Path, threads: usize) -> Result<SearchVerification, String> 
         .collect();
     let log_reproduced = regenerated.is_some_and(|text| text.as_bytes() == log_bytes.as_slice());
     let hashes_match = stored.log_sha256 == sha256_hex(&log_bytes)
-        && stored.spec_sha256 == sha256_hex(&spec_bytes)
-        && stored.base_case_sha256 == sha256_hex(&base_bytes)
+        && stored.spec_sha256 == sha256_hex(spec_bytes)
+        && stored.base_case_sha256 == sha256_hex(base_bytes)
         && stored.nominal_q == nominal_q
         && stored.repetitions.len() == spec.repetitions as usize;
     let source_sha256_match = stored.source_sha256 == domain.source_sha256();

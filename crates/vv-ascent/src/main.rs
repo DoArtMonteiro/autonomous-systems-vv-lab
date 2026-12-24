@@ -30,6 +30,13 @@ fn summary(outputs: &vv_ascent::run::Outputs) -> serde_json::Value {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if matches!(
+        args.first().map(String::as_str),
+        Some("run" | "summary" | "replay")
+    ) {
+        eprintln!("{}", vv_ascent::stream_guard::EXECUTION_SUSPENDED);
+        return ExitCode::from(3);
+    }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
         ["run", case, "--seed", seed, "--output", out] => {

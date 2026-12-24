@@ -1,0 +1,17 @@
+{
+  "schema": "vvlab-run-budget/1",
+  "campaign_id": "g3-onset-equivalence",
+  "max_runs": 5,
+  "allowed_seeds": [
+    [
+      42879,
+      42879
+    ]
+  ],
+  "preregistration": {
+    "path": "docs/m20-equivalence-preregistration.md",
+    "commit": "aa9bf4f"
+  },
+  "created": "2026-11-28",
+  "status": "open"
+}

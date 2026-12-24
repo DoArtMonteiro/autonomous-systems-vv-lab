@@ -268,6 +268,7 @@ fn ticks(s: f64) -> u64 {
 }
 
 pub fn simulate(prep: &Prepared) -> Simulation {
+    crate::stream_guard::check_execution().expect("ascent execution suspended");
     let t = &prep.truth;
     let pad = Body {
         r: Vec2::new(0.0, R_EARTH),

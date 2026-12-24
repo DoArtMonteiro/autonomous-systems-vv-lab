@@ -6,6 +6,7 @@
 import { h, clear, prose } from '../dom.js';
 import { visibleDomains } from '../store.js';
 import { EXPERIENCES, resolve } from '../experiences.js';
+import { suspendedNote } from '../runs.js';
 
 let root;
 let navigate = () => {};
@@ -133,10 +134,10 @@ export function showVehicles() {
   });
   clear(root).append(h('div', { class: 'hg' },
     h('header', { class: 'hg-head' },
-      h('p', { class: 'eyebrow' }, 'Vehicle hangar'),
-      h('h1', null, 'Pick a vehicle. Change what it is made of. Fly it.'),
+      h('h1', null, 'Simulated vehicles'),
       h('p', { class: 'hg-disclaimer', role: 'note' }, h('b', null, 'Exploratory models, not real vehicles; nothing is validated against flight data.'), ' Only the cases marked Reference case are the frozen, pre-registered ones the platform’s verification results rest on.'),
-      h('p', { class: 'hg-lede' }, `${all.length} vehicles across ${doms.length} simulation domains. Each one is a set of physical parameters the simulator integrates, not a skin. What a change does to a landing or an ascent is read from the new run, not assumed. Design changes run as new simulations in the Experiment Lab and can be watched, compared and replayed.`),
+      h('p', { class: 'hg-lede' }, `${all.length} vehicles across ${doms.length} simulation domains. Each one is a set of physical parameters the simulator integrates, not a skin. What a change does to a landing or an ascent is read from the new run, not assumed. Design changes run as new simulations in the Experiment page of the Lab. The vehicles you drive and fly yourself are in Play; they are separate and simpler.`),
+      suspendedNote('“Open in Experiment Lab” looks for a stored run of the vehicle.'),
       h('ul', { class: 'hg-legend' },
         h('li', null, h('span', { class: 'hg-ev hg-ev-ref' }, 'Reference case'), ' frozen, pre-registered case; recomputed model behaviour, not flight data'),
         h('li', null, h('span', { class: 'hg-ev hg-ev-explore' }, 'Exploratory'), ' illustrative values; recomputable, not evidence for a claim'),

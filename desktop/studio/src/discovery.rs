@@ -30,6 +30,7 @@ pub fn self_check(engine: &Path, claims: &Path) -> Vec<(String, bool, Value)> {
         engine: engine.to_path_buf(),
         claims: claims.to_path_buf(),
         investigations: PathBuf::new(),
+        evidence: PathBuf::new(),
     };
     if check_engine(&paths).is_err() {
         return vec![(
@@ -73,6 +74,9 @@ pub struct DiscoveryPaths {
     pub engine: PathBuf,
     pub claims: PathBuf,
     pub investigations: PathBuf,
+    /// Recorded evidence packages shipped with Studio, read only: `<name>/package/` and, when a
+    /// reconstruction exists, `<name>/reconstruction/`.
+    pub evidence: PathBuf,
 }
 
 /// The one investigation or verification that may run at a time.
@@ -116,6 +120,31 @@ fn read_json(path: &Path) -> Result<Value, PlatformError> {
     }
     let bytes = fs::read(path).map_err(|e| err(format!("{}: {e}", path.display())))?;
     serde_json::from_slice(&bytes).map_err(|e| err(format!("{}: {e}", path.display())))
+}
+
+/// The engine refuses to simulate without a policy (`exec/src/policy.rs`). Discovery Lab runs the
+/// bundled claims on a user's machine, without git or a budget ledger: the product policy, which
+/// accepts only these two commands, only unprotected seeds and marks every output as an exploratory
+/// product run that report tooling refuses as scientific evidence.
+const PRODUCT_POLICY: [&str; 2] = ["--policy", "product"];
+
+fn investigate_args(claim: &Path, out: &Path) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> = vec![
+        "investigate".into(),
+        claim.into(),
+        "--output".into(),
+        out.into(),
+    ];
+    args.extend(PRODUCT_POLICY.iter().map(Into::into));
+    args.push("--progress".into());
+    args
+}
+
+fn verify_args(dir: &Path) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> = vec!["investigate-verify".into(), dir.into()];
+    args.extend(PRODUCT_POLICY.iter().map(Into::into));
+    args.push("--progress".into());
+    args
 }
 
 fn command(engine: &Path) -> Command {
@@ -223,6 +252,8 @@ pub struct PackageEntry {
     probes: u64,
     created: String,
     verification: Option<Value>,
+    /// The engine's status, for the newest packages only (one process each).
+    status: Option<Value>,
 }
 
 /// Hash of the package files a verification report is bound to. A report whose binding no longer
@@ -268,14 +299,23 @@ fn verification_path(paths: &DiscoveryPaths, name: &str) -> PathBuf {
         .join(format!("{name}.json"))
 }
 
-fn entry(paths: &DiscoveryPaths, dir: &Path) -> Option<PackageEntry> {
+/// Packages that get an engine status in the list; older ones get it when opened.
+const STATUS_IN_LIST: usize = 20;
+
+fn entry(paths: &DiscoveryPaths, dir: &Path, with_status: bool) -> Option<PackageEntry> {
     let name = dir.file_name()?.to_string_lossy().into_owned();
     if !safe_name(&name) {
         return None;
     }
     let v = read_json(&dir.join("investigation.json")).ok()?;
     let verification = stored_verification(paths, dir, &name);
+    let status = if with_status {
+        engine_status(paths, dir, None, Some(&verification_path(paths, &name))).ok()
+    } else {
+        None
+    };
     Some(PackageEntry {
+        status,
         created: name.rsplit('-').next().unwrap_or("").to_string(),
         claim_id: v["claim_id"].as_str().unwrap_or("").into(),
         title: v["title"].as_str().unwrap_or("").into(),
@@ -302,7 +342,11 @@ pub async fn list_investigations(
         dirs.sort();
         dirs.reverse();
         dirs.truncate(MAX_PACKAGES);
-        Ok(dirs.iter().filter_map(|d| entry(&paths, d)).collect())
+        Ok(dirs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, d)| entry(&paths, d, i < STATUS_IN_LIST))
+            .collect())
     })
     .await
 }
@@ -342,13 +386,160 @@ pub async fn investigation(
         let claim = read_json(&dir.join("claim.json")).ok();
         let timing = read_json(&dir.join("timing.json")).ok();
         let verification = stored_verification(&paths, &dir, &name);
+        // The engine's own status, passed through unchanged. A stored recomputation is handed to
+        // it as a file; Studio does not read its verdict.
+        let status = engine_status(&paths, &dir, None, Some(&verification_path(&paths, &name)))
+            .map_err(err)?;
         Ok(json!({
             "name": name,
+            "source": "library",
+            "dir": dir.display().to_string(),
             "package": package,
             "claim": claim,
             "signals": signals,
+            "derived": {},
             "timing": timing,
             "verification": verification,
+            "status": status,
+        }))
+    })
+    .await
+}
+
+/// `vv-exec investigate-status`, the engine's JSON parsed and passed on unchanged: no field is
+/// added, removed or reworded here.
+fn engine_status(
+    paths: &DiscoveryPaths,
+    dir: &Path,
+    reconstruction: Option<&Path>,
+    recomputed: Option<&Path>,
+) -> Result<Value, String> {
+    let mut cmd = command(&paths.engine);
+    cmd.arg("investigate-status").arg(dir);
+    if let Some(r) = reconstruction.filter(|p| p.is_dir()) {
+        cmd.arg("--reconstruction").arg(r);
+    }
+    if let Some(r) = recomputed.filter(|p| p.is_file()) {
+        cmd.arg("--recomputed").arg(r);
+    }
+    let out = cmd
+        .stderr(Stdio::piped())
+        .stdout(Stdio::piped())
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())
+}
+
+#[derive(Serialize)]
+pub struct EvidenceEntry {
+    name: String,
+    claim_id: Option<String>,
+    title: Option<String>,
+    status: Option<Value>,
+    error: Option<String>,
+}
+
+fn evidence_dirs(paths: &DiscoveryPaths, name: &str) -> Result<(PathBuf, PathBuf), PlatformError> {
+    if !safe_name(name) {
+        return Err(invalid("invalid evidence name"));
+    }
+    let root = paths.evidence.join(name);
+    let package = root.join("package");
+    if !package.join("manifest.json").is_file() {
+        return Err(PlatformError::NotFound(format!("evidence {name}")));
+    }
+    Ok((package, root.join("reconstruction")))
+}
+
+/// The recorded evidence packages that ship with Studio, each with the engine's status.
+#[tauri::command]
+pub async fn list_evidence(
+    state: State<'_, AppState>,
+) -> Result<Vec<EvidenceEntry>, PlatformError> {
+    let paths = state.discovery.paths.clone();
+    blocking(move || {
+        let Ok(rd) = fs::read_dir(&paths.evidence) else {
+            return Ok(Vec::new());
+        };
+        let mut names: Vec<String> = rd
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().join("package").join("manifest.json").is_file())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| safe_name(n))
+            .collect();
+        names.sort();
+        names.truncate(MAX_PACKAGES);
+        Ok(names
+            .into_iter()
+            .map(|name| {
+                let failed = |name: String, error: String| EvidenceEntry {
+                    name,
+                    claim_id: None,
+                    title: None,
+                    status: None,
+                    error: Some(error),
+                };
+                let (package, recon) = match evidence_dirs(&paths, &name) {
+                    Ok(d) => d,
+                    Err(e) => return failed(name, e.to_string()),
+                };
+                match engine_status(&paths, &package, Some(&recon), None) {
+                    Ok(s) => EvidenceEntry {
+                        claim_id: s["package"]["claim_id"].as_str().map(String::from),
+                        title: s["package"]["title"].as_str().map(String::from),
+                        status: Some(s),
+                        error: None,
+                        name,
+                    },
+                    Err(e) => failed(name, e),
+                }
+            })
+            .collect())
+    })
+    .await
+}
+
+/// A shipped evidence package: its statements, the status, and the signals and derived channels
+/// of the artifacts that exist (recorded in the package, or rewritten in `reconstruction/`).
+/// Nothing here creates a library run.
+#[tauri::command]
+pub async fn evidence_package(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<Value, PlatformError> {
+    let paths = state.discovery.paths.clone();
+    blocking(move || {
+        let (package_dir, recon) = evidence_dirs(&paths, &name)?;
+        let package = read_json(&package_dir.join("investigation.json"))?;
+        let mut signals = serde_json::Map::new();
+        let mut derived = serde_json::Map::new();
+        if let Some(arts) = package["artifacts"].as_object() {
+            for k in arts.keys().filter(|k| safe_name(k)) {
+                let recorded = package_dir.join("artifacts").join(k).join("signals.json");
+                let rebuilt = recon.join(k).join("signals.json");
+                if let Ok(v) = read_json(&recorded).or_else(|_| read_json(&rebuilt)) {
+                    signals.insert(k.clone(), v);
+                }
+                if let Ok(v) = read_json(&recon.join(k).join("derived.json")) {
+                    derived.insert(k.clone(), v);
+                }
+            }
+        }
+        let status = engine_status(&paths, &package_dir, Some(&recon), None).map_err(err)?;
+        Ok(json!({
+            "name": name,
+            "source": "evidence",
+            "dir": package_dir.display().to_string(),
+            "package": package,
+            "claim": Value::Null,
+            "signals": signals,
+            "derived": derived,
+            "timing": Value::Null,
+            "verification": Value::Null,
+            "status": status,
         }))
     })
     .await
@@ -453,6 +644,7 @@ pub async fn investigate(
     state: State<'_, AppState>,
     file: String,
 ) -> Result<String, PlatformError> {
+    vv_platform::stream_guard::check_execution().map_err(invalid)?;
     let paths = state.discovery.paths.clone();
     let rel = PathBuf::from(&file);
     if file.contains("..") || rel.is_absolute() {
@@ -472,11 +664,7 @@ pub async fn investigate(
     let name = format!("{id}-{}", now_stamp());
     let out = paths.investigations.join(&name);
     let mut cmd = command(&paths.engine);
-    cmd.arg("investigate")
-        .arg(&claim_path)
-        .arg("--output")
-        .arg(&out)
-        .arg("--progress");
+    cmd.args(investigate_args(&claim_path, &out));
     let (child, reader) = spawn_tracked(
         &app,
         &state.discovery,
@@ -519,13 +707,14 @@ pub async fn verify_investigation(
     state: State<'_, AppState>,
     name: String,
 ) -> Result<Value, PlatformError> {
+    vv_platform::stream_guard::check_execution().map_err(invalid)?;
     let paths = state.discovery.paths.clone();
     let dir = package_dir(&paths, &name)?;
     check_engine(&paths)?;
     // Bound before the engine reads the package: a change during verification makes it stale.
     let bound = binding(&dir);
     let mut cmd = command(&paths.engine);
-    cmd.arg("investigate-verify").arg(&dir).arg("--progress");
+    cmd.args(verify_args(&dir));
     let (child, reader) = spawn_tracked(&app, &state.discovery, cmd, "verify", None)?;
     let result = blocking(move || {
         let (_ok, stdout) = wait_output(&child)?;
@@ -585,4 +774,51 @@ pub fn reveal_investigation(
     app.opener()
         .reveal_item_in_dir(dir.join("investigation.json"))
         .map_err(err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn strings(args: Vec<std::ffi::OsString>) -> Vec<String> {
+        args.into_iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn discovery_lab_commands_carry_the_product_policy_and_nothing_else() {
+        let a = strings(investigate_args(Path::new("c.json"), Path::new("out")));
+        assert_eq!(
+            a,
+            [
+                "investigate",
+                "c.json",
+                "--output",
+                "out",
+                "--policy",
+                "product",
+                "--progress"
+            ]
+        );
+        let v = strings(verify_args(Path::new("pkg")));
+        assert_eq!(
+            v,
+            [
+                "investigate-verify",
+                "pkg",
+                "--policy",
+                "product",
+                "--progress"
+            ]
+        );
+        // No reservation flag and no other policy: a user's machine has no ledger.
+        for args in [a, v] {
+            assert!(
+                !args
+                    .iter()
+                    .any(|x| x == "--budget-reservation" || x == "testing")
+            );
+        }
+    }
 }

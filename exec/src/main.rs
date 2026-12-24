@@ -6,6 +6,10 @@
 //! `vv-exec claim <claim.json>` | `vv-exec investigate <claim.json> --output <dir> [--threads <n>]
 //! [--progress]` | `vv-exec investigate-verify <dir> [--threads <n>] [--progress]`
 //!
+//! Every command that simulates (`run`, `equiv`, `verify`, `search`, `search-verify`, `investigate`,
+//! `investigate-verify`, `land`) needs exactly one of `--budget-reservation <campaign>:<seq>`,
+//! `--policy testing` or `--policy product` and fails closed without it (see `policy.rs`).
+//!
 //! Exit status: 0 done; 1 a gate or check failed; 3 usage or rejected input; 5 run interrupted
 //! (resume with the same command). The first Ctrl+C stops `run` after the runs in flight, which
 //! are logged; a second one ends the process at once.
@@ -14,12 +18,15 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use vv_exec::plan::{Plan, read_capped};
+use vv_exec::plan::{Plan, read_capped, sha256_hex};
+use vv_exec::reservation::{self, Intent, ranges_of};
 use vv_exec::sched::SystemProbe;
 use vv_exec::spec::MAX_SPEC_BYTES;
-use vv_exec::{converge, engine, equiv, investigate, report};
+use vv_exec::{
+    converge, engine, equiv, investigate, investigation_status, policy, reconstruct, report,
+};
 
-const USAGE: &str = "usage: vv-exec plan <spec.json> | run <spec.json> --output <dir> [--threads <n>] | equiv <dir> --cli <vv-rocket> [--sample <n>] | report <dir> | verify <dir> [--threads <n>] | converge <case.json> [--levels <n>] [--tolerance-m <m>] | search <search.json> --output <dir> [--threads <n>] | search-check <search.json> | search-verify <dir> [--threads <n>] | claim <claim.json> | investigate <claim.json> --output <dir> [--threads <n>] [--progress] | investigate-verify <dir> [--threads <n>] [--progress] | investigate-compare <a.json> <b.json>";
+const USAGE: &str = "usage: every command that simulates also takes --budget-reservation <campaign>:<seq> | --policy testing | --policy product; vv-exec plan <spec.json> | run <spec.json> --output <dir> [--threads <n>] | equiv <dir> --cli <vv-rocket> [--sample <n>] | report <dir> | verify <dir> [--threads <n>] | converge <case.json> [--levels <n>] [--tolerance-m <m>] | search <search.json> --output <dir> [--threads <n>] | search-check <search.json> | search-verify <dir> [--threads <n>] | claim <claim.json> | investigate <claim.json> --output <dir> [--threads <n>] [--progress] | investigate-verify <dir> [--threads <n>] [--progress] | investigate-compare <a.json> <b.json> | investigate-status <package-dir> [--reconstruction <dir>] [--recomputed <report.json>] | investigate-reconstruct <package-dir> --artifact <name> --out <dir> (--budget-reservation <id> | --derive-only) [--claim <file>] [--base-case <file>] | land <case.json> --seed <n> --output <dir>";
 
 /// Set by the console interrupt handler; read by the workers of `run`.
 static CANCEL: AtomicBool = AtomicBool::new(false);
@@ -80,12 +87,56 @@ fn plan_from_spec(spec: &Path) -> Result<Plan, String> {
     Plan::build(&bytes, dir)
 }
 
-/// The plan of an output directory, rebuilt from its own inputs and checked against `plan.json`.
-fn plan_from_output(out: &Path) -> Result<Plan, String> {
-    let spec = read_capped(&out.join("spec.json"), MAX_SPEC_BYTES)?;
-    let base = read_capped(&out.join("base-case.json"), 256 * 1024)?;
-    let e = vv_exec::spec::Experiment::parse(&spec)?;
-    let plan = Plan::from_parts(e, &spec, base)?;
+struct PlanInputs {
+    experiment: vv_exec::spec::Experiment,
+    spec: Vec<u8>,
+    base: Vec<u8>,
+}
+
+impl PlanInputs {
+    fn read(path: &Path, stored_base: Option<&Path>) -> Result<Self, String> {
+        let spec = read_capped(path, MAX_SPEC_BYTES)?;
+        let experiment = vv_exec::spec::Experiment::parse(&spec)?;
+        let declared = path
+            .parent()
+            .unwrap_or(Path::new("."))
+            .join(&experiment.base_case);
+        let base = read_capped(stored_base.unwrap_or(&declared), 256 * 1024)?;
+        Ok(Self {
+            experiment,
+            spec,
+            base,
+        })
+    }
+
+    fn intent(&self, command: &'static str, runs: u64) -> Intent {
+        use vv_exec::seeds::SeedSpec;
+        let seeds = match &self.experiment.seeds {
+            Some(SeedSpec::List { values }) => ranges_of(values.iter().copied()),
+            Some(SeedSpec::Range { first, count }) => vec![(*first, *first + (*count - 1))],
+            Some(SeedSpec::Derived { low, high, .. }) => vec![(*low, *high)],
+            None => vec![(0, 0)],
+        };
+        Intent {
+            command,
+            plan_sha256: pair_sha(&self.spec, &self.base),
+            seeds,
+            runs,
+            exact: false,
+        }
+    }
+
+    fn build(self) -> Result<Plan, String> {
+        Plan::from_parts(self.experiment, &self.spec, self.base)
+    }
+}
+
+fn output_inputs(out: &Path) -> Result<PlanInputs, String> {
+    PlanInputs::read(&out.join("spec.json"), Some(&out.join("base-case.json")))
+}
+
+fn stored_plan(out: &Path, inputs: PlanInputs) -> Result<Plan, String> {
+    let plan = inputs.build()?;
     let stored: serde_json::Value =
         serde_json::from_slice(&read_capped(&out.join("plan.json"), MAX_SPEC_BYTES)?)
             .map_err(|e| format!("plan.json: {e}"))?;
@@ -111,6 +162,73 @@ fn input(e: String) -> (String, u8) {
     (e, 3)
 }
 
+/// Marks exploratory output before execution, including interrupted attempts.
+fn gate(args: &[String], intent: &Intent, output: Option<&Path>) -> Result<(), (String, u8)> {
+    let mode = policy::mode_of(args).map_err(input)?;
+    let name = policy::decide(mode, intent, output, || reservation::locate(Path::new(".")))
+        .map_err(input)?;
+    if let Some(out) = output
+        && name != "reservation"
+    {
+        policy::write_marker(out, name, intent).map_err(input)?;
+        if intent.command == "investigate" {
+            policy::write_marker(&investigate::partial_of(out), name, intent).map_err(input)?;
+        }
+    }
+    Ok(())
+}
+
+/// Plan hash of two inputs, for the commands that read a specification and a base case.
+fn pair_sha(a: &[u8], b: &[u8]) -> String {
+    sha256_hex(format!("{}\n{}\n", sha256_hex(a), sha256_hex(b)).as_bytes())
+}
+
+fn claim_intent(command: &'static str, claim_bytes: &[u8]) -> Result<Intent, (String, u8)> {
+    let claim = investigate::Claim::parse(claim_bytes).map_err(input)?;
+    let pools = [
+        &claim.seeds.discovery,
+        &claim.seeds.evaluation,
+        &claim.seeds.regression,
+    ];
+    Ok(Intent {
+        command,
+        plan_sha256: sha256_hex(claim_bytes),
+        seeds: reservation::merge_ranges(pools.iter().map(|p| (p.low, p.high)).collect()),
+        runs: claim.planned_probes()
+            + (1 + claim.mitigations.len() as u64)
+                * (u64::from(claim.budget.challenge)
+                    + vv_exec::search::MAX_MINIMISED as u64 * u64::from(claim.budget.minimise))
+                * if command == "investigate-verify" {
+                    2
+                } else {
+                    1
+                }
+            + 3
+            + claim.mitigations.len() as u64,
+        exact: false,
+    })
+}
+
+fn search_intent(
+    command: &'static str,
+    spec_bytes: &[u8],
+    base_bytes: &[u8],
+    factor: u64,
+) -> Result<Intent, (String, u8)> {
+    let spec = vv_exec::search::SearchSpec::parse(spec_bytes).map_err(input)?;
+    let mut seeds = vec![(spec.seed_pool.low, spec.seed_pool.high)];
+    if let vv_exec::search::Strategy::Grid { seeds: listed, .. } = &spec.strategy {
+        seeds.extend(listed.iter().map(|s| (*s, *s)));
+    }
+    Ok(Intent {
+        command,
+        plan_sha256: pair_sha(spec_bytes, base_bytes),
+        seeds: reservation::merge_ranges(seeds),
+        runs: spec.limits.max_evaluations.saturating_mul(factor),
+        exact: false,
+    })
+}
+
 fn threads_of(args: &[String]) -> Result<usize, (String, u8)> {
     match flag(args, "--threads") {
         Some(t) => t.parse::<usize>().map_err(|_| usage()),
@@ -119,6 +237,13 @@ fn threads_of(args: &[String]) -> Result<usize, (String, u8)> {
 }
 
 fn dispatch(args: &[String]) -> Outcome {
+    if !matches!(
+        args.first().map(String::as_str),
+        Some("investigate-status" | "investigate-compare" | "investigate-reconstruct")
+    ) {
+        autonomous_systems_vv_lab::stream_guard::check_execution()
+            .map_err(|why| input(why.into()))?;
+    }
     match args.first().map(String::as_str) {
         Some("plan") => {
             let spec = args.get(1).ok_or_else(usage)?;
@@ -133,7 +258,18 @@ fn dispatch(args: &[String]) -> Outcome {
                 Some(t) => Some(t.parse::<usize>().map_err(|_| usage())?),
                 None => None,
             };
-            let plan = plan_from_spec(Path::new(spec)).map_err(input)?;
+            let inputs = PlanInputs::read(Path::new(spec), None).map_err(input)?;
+            let runs = inputs.experiment.run_count().map_err(input)?;
+            let retention = !matches!(
+                inputs.experiment.retention.policy,
+                vv_exec::spec::RetentionPolicy::None
+            ) && inputs.experiment.limits.max_retained > 0;
+            gate(
+                args,
+                &inputs.intent("run", runs * if retention { 2 } else { 1 }),
+                Some(&out),
+            )?;
+            let plan = inputs.build().map_err(input)?;
             install_interrupt_handler();
             let opt = engine::Options {
                 probe: &SystemProbe,
@@ -165,7 +301,14 @@ fn dispatch(args: &[String]) -> Outcome {
                 None => 8,
             };
             engine::guard_output(&out).map_err(input)?;
-            let plan = plan_from_output(&out).map_err(input)?;
+            let inputs = output_inputs(&out).map_err(input)?;
+            let runs = inputs.experiment.run_count().map_err(input)?;
+            gate(
+                args,
+                &inputs.intent("equiv", runs.min((k as u64).saturating_add(1)) * 4),
+                Some(&out),
+            )?;
+            let plan = stored_plan(&out, inputs).map_err(input)?;
             let records = engine::read_records(&plan, &out).map_err(input)?;
             let r = equiv::run(&plan, &out, &records, &cli, k).map_err(input)?;
             Ok((json(&r), if r.pass { 0 } else { 1 }))
@@ -173,7 +316,14 @@ fn dispatch(args: &[String]) -> Outcome {
         Some("report") => {
             let out = PathBuf::from(args.get(1).ok_or_else(usage)?);
             engine::guard_output(&out).map_err(input)?;
-            let plan = plan_from_output(&out).map_err(input)?;
+            if policy::is_marked(&out) {
+                return Err(input(format!(
+                    "{} was produced under the testing or product policy ({}); a report would present it as evidence",
+                    out.display(),
+                    policy::marker_path(&out).display()
+                )));
+            }
+            let plan = stored_plan(&out, output_inputs(&out).map_err(input)?).map_err(input)?;
             let records = engine::read_records(&plan, &out).map_err(input)?;
             let r = report::build(&plan, &records, &out).map_err(input)?;
             let text = json(&r);
@@ -194,7 +344,10 @@ fn dispatch(args: &[String]) -> Outcome {
                 Some(t) => t.parse::<usize>().map_err(|_| usage())?,
                 None => std::thread::available_parallelism().map_or(1, |n| n.get()),
             };
-            let plan = plan_from_output(&out).map_err(input)?;
+            let inputs = output_inputs(&out).map_err(input)?;
+            let runs = inputs.experiment.run_count().map_err(input)?;
+            gate(args, &inputs.intent("verify", runs), None)?;
+            let plan = stored_plan(&out, inputs).map_err(input)?;
             let records = engine::read_records(&plan, &out).map_err(input)?;
             let v = engine::verify_all(&plan, &records, threads);
             Ok((json(&v), if v.pass { 0 } else { 1 }))
@@ -208,6 +361,11 @@ fn dispatch(args: &[String]) -> Outcome {
             };
             let (spec_bytes, base_bytes) =
                 vv_exec::search::read_inputs(Path::new(spec)).map_err(input)?;
+            gate(
+                args,
+                &search_intent("search", &spec_bytes, &base_bytes, 1)?,
+                Some(&out),
+            )?;
             let r =
                 vv_exec::search::execute(&spec_bytes, &base_bytes, &out, threads).map_err(input)?;
             let found = r
@@ -245,7 +403,16 @@ fn dispatch(args: &[String]) -> Outcome {
                 Some(t) => t.parse::<usize>().map_err(|_| usage())?,
                 None => std::thread::available_parallelism().map_or(1, |n| n.get()),
             };
-            let v = vv_exec::search::verify(&out, threads).map_err(input)?;
+            let spec_bytes = read_capped(&out.join("spec.json"), MAX_SPEC_BYTES).map_err(input)?;
+            let base_bytes = read_capped(&out.join("base-case.json"), 256 * 1024).map_err(input)?;
+            // Each logged evaluation is run again, and every repetition is searched again.
+            gate(
+                args,
+                &search_intent("search-verify", &spec_bytes, &base_bytes, 2)?,
+                None,
+            )?;
+            let v = vv_exec::search::verify_inputs(&out, threads, &spec_bytes, &base_bytes)
+                .map_err(input)?;
             Ok((json(&v), if v.pass { 0 } else { 1 }))
         }
         Some("claim") => {
@@ -259,6 +426,11 @@ fn dispatch(args: &[String]) -> Outcome {
             let out = PathBuf::from(flag(args, "--output").ok_or_else(usage)?);
             let threads = threads_of(args)?;
             let inputs = investigate::read_inputs(Path::new(claim)).map_err(input)?;
+            gate(
+                args,
+                &claim_intent("investigate", &inputs.claim_bytes)?,
+                Some(&out),
+            )?;
             let progress = |stage: &str, done: u64, total: u64| {
                 eprintln!(
                     "{}",
@@ -284,6 +456,12 @@ fn dispatch(args: &[String]) -> Outcome {
         Some("investigate-verify") => {
             let out = PathBuf::from(args.get(1).ok_or_else(usage)?);
             let threads = threads_of(args)?;
+            let claim_bytes = read_capped(&out.join("claim.json"), 1024 * 1024).map_err(input)?;
+            gate(
+                args,
+                &claim_intent("investigate-verify", &claim_bytes)?,
+                None,
+            )?;
             let progress = |stage: &str, done: u64, total: u64| {
                 eprintln!(
                     "{}",
@@ -295,7 +473,7 @@ fn dispatch(args: &[String]) -> Outcome {
             } else {
                 None
             };
-            let v = investigate::verify(&out, threads, p).map_err(input)?;
+            let v = investigate::verify_claim(&out, threads, p, claim_bytes).map_err(input)?;
             Ok((json(&v), if v.pass { 0 } else { 1 }))
         }
         Some("investigate-compare") => {
@@ -311,6 +489,56 @@ fn dispatch(args: &[String]) -> Outcome {
                 if d.is_empty() { 0 } else { 1 },
             ))
         }
+        // M20, integration point: two arms and two usage lines; the logic lives in
+        // `investigation_status.rs` and `reconstruct.rs`.
+        Some("investigate-status") => {
+            let dir = args.get(1).ok_or_else(usage)?;
+            let opts = investigation_status::Options {
+                current_source: None,
+                reconstruction: flag(args, "--reconstruction").map(PathBuf::from),
+                recomputed: flag(args, "--recomputed").map(PathBuf::from),
+            };
+            let v = investigation_status::status(Path::new(dir), &opts).map_err(input)?;
+            Ok((json(&v), 0))
+        }
+        Some("investigate-reconstruct") => reconstruct::command(&args[1..]),
+        // The single-run front door: one landing written in process by the same function as
+        // `vv-rocket land`, so the artefacts and `source_sha256` are those of the frozen simulator.
+        Some("land") => {
+            let case = args.get(1).ok_or_else(usage)?;
+            let seed = flag(args, "--seed")
+                .ok_or_else(usage)?
+                .parse::<u64>()
+                .map_err(|_| usage())?;
+            let out = PathBuf::from(flag(args, "--output").ok_or_else(usage)?);
+            let case_bytes = read_capped(Path::new(case), 1024 * 1024).map_err(input)?;
+            vv_exec::seeds::check(vv_exec::seeds::ROCKET_PROTECTED, seed).map_err(input)?;
+            gate(
+                args,
+                &Intent {
+                    command: "land",
+                    plan_sha256: reservation::land_plan_sha256(&case_bytes, seed),
+                    seeds: vec![(seed, seed)],
+                    runs: 1,
+                    exact: true,
+                },
+                Some(&out),
+            )?;
+            std::fs::create_dir_all(&out).map_err(|e| input(e.to_string()))?;
+            let snapshot = out.join(".vv-authorised-case.json");
+            use std::io::Write;
+            let mut input_file =
+                std::fs::File::create_new(&snapshot).map_err(|e| input(e.to_string()))?;
+            input_file
+                .write_all(&case_bytes)
+                .and_then(|()| input_file.sync_all())
+                .map_err(|e| input(e.to_string()))?;
+            drop(input_file);
+            let result = vv_rocket::landing_run::write_landing(&snapshot, seed, &out);
+            std::fs::remove_file(&snapshot).map_err(|e| input(e.to_string()))?;
+            let m = result.map_err(|e| (e.to_string(), e.exit_code()))?;
+            Ok((json(&m), if m.all_pass() { 0 } else { 2 }))
+        }
         Some("converge") => {
             let case = args.get(1).ok_or_else(usage)?;
             let levels = match flag(args, "--levels") {
@@ -322,6 +550,20 @@ fn dispatch(args: &[String]) -> Outcome {
                 None => 1e-3,
             };
             let bytes = read_capped(Path::new(case), 256 * 1024).map_err(input)?;
+            if !(3..=converge::MAX_LEVELS).contains(&levels) || !tol.is_finite() || tol <= 0.0 {
+                return Err(usage());
+            }
+            gate(
+                args,
+                &Intent {
+                    command: "converge",
+                    plan_sha256: pair_sha(&bytes, format!("{levels}:{}", tol.to_bits()).as_bytes()),
+                    seeds: vec![(0, 0)],
+                    runs: levels.into(),
+                    exact: true,
+                },
+                None,
+            )?;
             let c = converge::rigid_body(&bytes, levels, tol).map_err(input)?;
             Ok((json(&c), if c.pass { 0 } else { 1 }))
         }
@@ -339,6 +581,54 @@ fn main() -> ExitCode {
         Err((msg, code)) => {
             eprintln!("vv-exec: {msg}");
             ExitCode::from(code)
+        }
+    }
+}
+
+#[cfg(test)]
+mod containment {
+    #[test]
+    fn preflight_binds_input_bytes_and_covers_the_entire_derived_pool() {
+        let spec = serde_json::to_vec(&serde_json::json!({
+            "schema": "vv-experiment.v1", "id": "preflight", "domain": "rocket-landing",
+            "base_case": "case.json", "design": {"kind":"single"},
+            "seeds": {"mode":"derived", "low":7000, "high":7010, "count":2, "common":true},
+            "retention":{"policy":"none"},
+            "limits":{"max_runs":10, "max_retained":1, "max_artifact_bytes":100000, "max_wall_s":5}
+        }))
+        .unwrap();
+        let inputs = super::PlanInputs {
+            experiment: vv_exec::spec::Experiment::parse(&spec).unwrap(),
+            spec,
+            base: b"mock".to_vec(),
+        };
+        let intent = inputs.intent("run", inputs.experiment.run_count().unwrap());
+        assert_eq!(intent.runs, 2);
+        assert_eq!(intent.seeds, [(7000, 7010)]);
+        assert_eq!(intent.plan_sha256, super::pair_sha(&inputs.spec, b"mock"));
+        assert_ne!(intent.plan_sha256, super::pair_sha(&inputs.spec, b"other"));
+    }
+
+    #[test]
+    fn refuses_before_opening_inputs_or_spending_a_reservation() {
+        for command in [
+            "claim",
+            "plan",
+            "report",
+            "search-check",
+            "run",
+            "equiv",
+            "verify",
+            "search",
+            "search-verify",
+            "investigate",
+            "investigate-verify",
+            "land",
+            "converge",
+        ] {
+            let args = [command, "no-input", "--policy", "testing"].map(String::from);
+            let (error, _) = super::dispatch(&args).unwrap_err();
+            assert!(error.contains("execution suspended"), "{command}: {error}");
         }
     }
 }

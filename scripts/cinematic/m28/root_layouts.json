@@ -1,0 +1,10 @@
+[
+  {"case": "installed module", "package": "modules/horizon/0.1.0", "engine": "engine", "marker": "file", "engine_root": "module", "launcher": "module"},
+  {"case": "another version", "package": "modules/horizon/12.3.4", "engine": "engine", "marker": "file", "engine_root": "module", "launcher": "module"},
+  {"case": "no marker", "package": "modules/horizon/0.1.0", "engine": "engine", "marker": "none", "engine_root": "development", "launcher": "development"},
+  {"case": "marker is a folder", "package": "modules/horizon/0.1.0", "engine": "engine", "marker": "folder", "engine_root": "development", "launcher": "development"},
+  {"case": "another module's folder", "package": "modules/cinematic/0.1.0", "engine": "engine", "marker": "file", "engine_root": "development", "launcher": "refused"},
+  {"case": "not under modules", "package": "downloads/horizon/0.1.0", "engine": "engine", "marker": "file", "engine_root": "development", "launcher": "refused"},
+  {"case": "copied elsewhere", "package": "downloads/0.1.0", "engine": "engine", "marker": "file", "engine_root": "development", "launcher": "refused"},
+  {"case": "engine outside engine/", "package": "modules/horizon/0.1.0", "engine": "bin", "marker": "file", "engine_root": "development", "launcher": "module"}
+]

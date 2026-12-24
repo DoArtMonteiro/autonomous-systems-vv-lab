@@ -17,7 +17,11 @@ use vv_platform::host_sdk::{DomainHost, HostError, host_main, read_bounded};
 use vv_platform::*;
 
 const MANIFEST: &str = include_str!("../domain.json");
-const SOURCE: &str = include_str!("main.rs");
+const SOURCE: &str = concat!(
+    include_str!("main.rs"),
+    "\0",
+    include_str!("../../../src/stream_guard.rs")
+);
 const TICKS: i64 = 500;
 const DT_MS: i64 = 10;
 const BOUND_MM: i64 = 120;
@@ -42,11 +46,7 @@ struct SplitMix(u64);
 
 impl SplitMix {
     fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
+        stream_guard::advance(&mut self.0).expect("SplitMix64")
     }
 
     fn uniform(&mut self, half_width: i64) -> i64 {
@@ -59,6 +59,13 @@ impl SplitMix {
 
 fn param(request: &RunRequest, id: &str) -> i64 {
     request.parameters.get(id).copied().unwrap_or(0.0) as i64
+}
+
+fn check_noise(request: &RunRequest) -> Result<(), &'static str> {
+    if param(request, "noise_mm") != 0 {
+        stream_guard::check_state(request.seed, TICKS as u64 + 1)?;
+    }
+    Ok(())
 }
 
 fn simulate(request: &RunRequest) -> Trace {
@@ -394,10 +401,12 @@ impl DomainHost for Reference {
                 return Err(format!("fault windows are whole ticks in 0 to {TICKS}"));
             }
         }
+        check_noise(&request)?;
         Ok(request)
     }
 
     fn run(&self, request: &RunRequest, out: &Path) -> Result<RunRecord, HostError> {
+        check_noise(request).map_err(|e| HostError::Simulation(e.into()))?;
         let trace = simulate(request);
         fs::write(out.join("trace.json"), pretty_bytes(&trace))
             .map_err(|e| HostError::Simulation(e.to_string()))?;
@@ -412,7 +421,7 @@ impl DomainHost for Reference {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok());
         let same = match (&stored, &record) {
-            (Some(t), Some(r)) => &simulate(&r.request) == t,
+            (Some(t), Some(r)) if check_noise(&r.request).is_ok() => &simulate(&r.request) == t,
             _ => false,
         };
         vec![ReplayCheck {

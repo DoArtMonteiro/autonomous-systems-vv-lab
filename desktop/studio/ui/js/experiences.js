@@ -8,7 +8,7 @@ import { domainById, visibleDomains } from './store.js';
 
 /** Evidence grades, from the weakest to the strongest the platform can show. */
 export const GRADES = {
-  demonstration: { label: 'Demonstration', tone: 'neutral', text: 'One development seed, chosen to show the behaviour. It illustrates; it does not measure a rate.' },
+  demonstration: { label: 'Illustration', tone: 'neutral', text: 'One development seed, chosen to show the behaviour. It illustrates; it does not measure a rate.' },
   exploratory: { label: 'Exploratory finding', tone: 'explore', text: 'Measured on fresh development seeds by an investigation. Not confirmed by a preregistered protocol.' },
   experiment: { label: 'Your experiment', tone: 'explore', text: 'Runs you configured. Each is a recomputable record of this model; a changed vehicle or condition is exploratory and is not evidence for any pre-registered claim.' },
 };
@@ -69,7 +69,7 @@ export const EXPERIENCES = [
     id: 'lying-altimeter', domain: 'rocket-landing', demo: 'altimeter-reads-high',
     title: 'A sensor that lies', kicker: 'Hidden failure',
     summary: 'The radar altimeter reports 50 m too much height. One controller believes it; the other checks it.',
-    objective: 'Same stage, same fault, same random seed. Only the way each controller treats the altimeter differs.',
+    objective: 'The two runs are set up with the same stage, the same fault and the same random seed, and with a different controller.',
     watch: ['The baseline run keeps falling fast after the robust run has slowed down.', 'The robust controller rejects the altimeter 0.1 s into the flight.'],
     learn: ['How one wrong sensor can crash a vehicle that works', 'Why cross-checking sensors matters'],
     categories: ['start', 'faults', 'compare'], level: 'Explorer', minutes: 2,

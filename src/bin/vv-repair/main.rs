@@ -229,6 +229,13 @@ fn replay(directory: &Path) -> Result<String, String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if matches!(args.first().map(String::as_str), Some("run" | "replay")) {
+        eprintln!(
+            "{}",
+            autonomous_systems_vv_lab::stream_guard::EXECUTION_SUSPENDED
+        );
+        return ExitCode::from(3);
+    }
     match args.first().map(String::as_str) {
         Some("run") => match run(&args[1..]) {
             Ok(()) => ExitCode::SUCCESS,

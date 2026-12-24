@@ -32,6 +32,9 @@
 //! `.old-*` folders are named after the process id and cleaned without coordinating with another
 //! process, so two Studios sharing one modules folder could remove each other's work.
 //!
+//! Every module goes through the same code and differs only in its [`Kind`]. The playable
+//! simulation (see `horizon.rs`) is the second one.
+//!
 //! Zip extraction uses the `zip` crate already in the lock file (the platform's evidence export
 //! uses it), with the same version and features, so no new dependency is added.
 
@@ -67,8 +70,38 @@ const MAX_ZIP_BYTES: u64 = MAX_TOTAL_BYTES + 16 * 1024 * 1024;
 const STAGING_PREFIX: &str = ".staging-";
 /// Folder under the modules root where a replaced version waits until the new one is in place.
 const OLD_PREFIX: &str = ".old-";
+/// Folder beside a module's own where `remove_whole` moves it before deleting it.
+const REMOVED_PREFIX: &str = ".removed-";
 /// Godot's own cache inside the project folder (see the module header).
 const GODOT_CACHE: &str = ".godot";
+
+/// What differs between the optional modules. The manifest checks, the staged install, the swap
+/// and the re-hash before launch are the same for all of them.
+pub struct Kind {
+    pub manifest: &'static str,
+    pub schema: &'static str,
+    pub id: &'static str,
+    pub interface: &'static str,
+    /// The module's name in messages for the user.
+    pub name: &'static str,
+    /// What the user closes before a module can be replaced.
+    pub window: &'static str,
+    /// The reason shown while the module is not installed.
+    pub absent: &'static str,
+    /// The manifest also names the script (`entry.launcher`) that the executable runs.
+    pub launcher: bool,
+}
+
+pub const CINEMATIC: Kind = Kind {
+    manifest: MANIFEST,
+    schema: SCHEMA,
+    id: "cinematic",
+    interface: INTERFACE,
+    name: "Cinematic View",
+    window: "Cinematic View",
+    absent: "The Cinematic View module is not installed. Install it from Settings with a module zip and its .sha256 file.",
+    launcher: false,
+};
 
 #[derive(Clone, Debug)]
 struct FileEntry {
@@ -83,6 +116,8 @@ struct Manifest {
     exe: String,
     project: String,
     godot: String,
+    /// The script the executable runs, for the modules whose [`Kind`] has one.
+    launcher: Option<String>,
     disk_bytes: u64,
     min_vram_bytes: u64,
     files: Vec<FileEntry>,
@@ -108,10 +143,12 @@ type CacheKey = (PathBuf, SystemTime, u64);
 
 /// The shared state of the module; `Modules` is a cheap handle to it, so a blocking job can own one.
 pub struct ModulesInner {
-    /// `<app local data>/modules/cinematic`
+    pub kind: &'static Kind,
+    /// `<app local data>/modules/<kind id>`
     pub root: PathBuf,
     /// The launched Cinematic View, if any. Install, uninstall and launch take this lock first.
-    child: Mutex<Option<Child>>,
+    /// A module that starts its programs elsewhere leaves it empty, and holds it during a swap.
+    pub(crate) child: Mutex<Option<Child>>,
     /// Held for the whole of an install (picker, copy, dialog, swap) and by an uninstall, so the
     /// two never run together and never share the staging folder. Taken with `try_lock`.
     op: Mutex<()>,
@@ -133,7 +170,12 @@ impl std::ops::Deref for Modules {
 
 impl Modules {
     pub fn new(root: PathBuf) -> Self {
+        Self::of(&CINEMATIC, root)
+    }
+
+    pub fn of(kind: &'static Kind, root: PathBuf) -> Self {
         Self(Arc::new(ModulesInner {
+            kind,
             root,
             child: Mutex::new(None),
             op: Mutex::new(()),
@@ -151,7 +193,7 @@ impl ModulesInner {
             recover_aside(&self.root);
         }
         let key = installed_dir(&self.root).and_then(|d| {
-            let m = fs::metadata(d.join(MANIFEST)).ok()?;
+            let m = fs::metadata(d.join(self.kind.manifest)).ok()?;
             Some((d, m.modified().ok()?, m.len()))
         });
         if let (Some(key), Ok(cache)) = (&key, self.checked.lock())
@@ -160,7 +202,7 @@ impl ModulesInner {
         {
             return s.clone();
         }
-        let s = status_of(&self.root);
+        let s = status_as(self.kind, &self.root);
         if let Ok(mut cache) = self.checked.lock() {
             *cache = match key {
                 Some(k) if s.verified => Some((k, s.clone())),
@@ -172,7 +214,7 @@ impl ModulesInner {
 
     /// Starts an install or an uninstall; refused while another one is in progress.
     /// The guard protects no data, so a lock poisoned by a panic is taken over, not refused.
-    fn begin_op(&self) -> Result<std::sync::MutexGuard<'_, ()>, PlatformError> {
+    pub(crate) fn begin_op(&self) -> Result<std::sync::MutexGuard<'_, ()>, PlatformError> {
         match self.op.try_lock() {
             Ok(guard) => Ok(guard),
             Err(std::sync::TryLockError::Poisoned(p)) => Ok(p.into_inner()),
@@ -192,10 +234,81 @@ impl ModulesInner {
             "the Cinematic View is open; close it before uninstalling the module",
         )?;
         self.forget();
-        uninstall(&self.root)
+        uninstall_as(self.kind, &self.root)
     }
 
-    fn forget(&self) {
+    /// Removes the module by moving its whole folder aside first. The move fails while a process
+    /// has a file open or its working folder inside it, as the launcher and the simulator window
+    /// left open by an earlier Studio do, so a module in use is never half removed. The caller
+    /// holds the operation locks.
+    pub(crate) fn remove_whole(&self) -> Result<Status, PlatformError> {
+        self.forget();
+        let prefix = format!("{REMOVED_PREFIX}{}-", self.kind.id);
+        if let Some(parent) = self.root.parent() {
+            clear_removed(parent, &prefix);
+        }
+        if self.root.exists() {
+            // A leftover that could not be deleted keeps its name, so take one that is free.
+            let mut n = 0u32;
+            let aside = loop {
+                let name = format!("{prefix}{}-{n}", std::process::id());
+                let path = self.root.with_file_name(name);
+                if path.symlink_metadata().is_err() {
+                    break path;
+                }
+                n += 1;
+            };
+            fs::rename(&self.root, &aside).map_err(|e| {
+                invalid(format!(
+                    "the module is in use and was not removed ({e}). Close the {} and try again",
+                    self.kind.window
+                ))
+            })?;
+            fs::remove_dir_all(&aside).map_err(err)?;
+        }
+        Ok(status_as(self.kind, &self.root))
+    }
+
+    /// Whether a version folder is there at all; says nothing about its contents.
+    pub(crate) fn present(&self) -> bool {
+        installed_dir(&self.root).is_some()
+    }
+
+    /// The installed module, every file of it hashed again, ready for a launch. `fresh_cache`
+    /// deletes Godot's cache folder: only a caller that is about to start Godot, and knows that
+    /// none of the module's programs is using it, asks for that.
+    pub(crate) fn installed(&self, fresh_cache: bool) -> Result<Installed, PlatformError> {
+        installed_as(self.kind, &self.root, fresh_cache).inspect_err(|_| self.forget())
+    }
+
+    /// One listed file of the installed module, compared with the manifest as it is read. The
+    /// caller has checked the module's status; this stops a file replaced since then.
+    pub(crate) fn read_listed(&self, path: &str, max: u64) -> Result<Vec<u8>, PlatformError> {
+        let missing = || PlatformError::NotFound("the module has no such file".into());
+        let dir = installed_dir(&self.root).ok_or_else(missing)?;
+        let m = read_manifest(self.kind, &dir).map_err(invalid)?;
+        let entry = m
+            .files
+            .iter()
+            .find(|f| f.path == path)
+            .ok_or_else(missing)?;
+        if entry.bytes > max {
+            return Err(invalid("the file is too large"));
+        }
+        let mut bytes = Vec::new();
+        fs::File::open(dir.join(&entry.path))
+            .map_err(|_| missing())?
+            .take(max + 1)
+            .read_to_end(&mut bytes)
+            .map_err(err)?;
+        if format!("{:x}", Sha256::digest(&bytes)) != entry.sha256 {
+            self.forget();
+            return Err(invalid(format!("{path} does not match the manifest")));
+        }
+        Ok(bytes)
+    }
+
+    pub(crate) fn forget(&self) {
         if let Ok(mut cache) = self.checked.lock() {
             *cache = None;
         }
@@ -241,11 +354,11 @@ fn version_ok(v: &str) -> bool {
             .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
 }
 
-fn parse_manifest(bytes: &[u8]) -> Result<Manifest, PlatformError> {
+fn parse_manifest(kind: &Kind, bytes: &[u8]) -> Result<Manifest, PlatformError> {
     let v: Value = serde_json::from_slice(bytes).map_err(|e| invalid(format!("manifest: {e}")))?;
     let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("");
-    if s("schema") != SCHEMA || s("module") != "cinematic" {
-        return Err(invalid("this is not a Cinematic View module"));
+    if s("schema") != kind.schema || s("module") != kind.id {
+        return Err(invalid(format!("this is not a {} module", kind.name)));
     }
     let version = s("version").to_string();
     if !version_ok(&version) {
@@ -253,10 +366,11 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, PlatformError> {
     }
     if v.pointer("/studio_contract/interface")
         .and_then(Value::as_str)
-        != Some(INTERFACE)
+        != Some(kind.interface)
     {
         return Err(invalid(format!(
-            "the module does not implement the Studio interface {INTERFACE}"
+            "the module does not implement the Studio interface {}",
+            kind.interface
         )));
     }
     let exe = v
@@ -310,7 +424,7 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, PlatformError> {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_lowercase();
-        if !safe_relative(&path) || path == MANIFEST {
+        if !safe_relative(&path) || path == kind.manifest {
             return Err(invalid(format!("manifest lists an unsafe path {path:?}")));
         }
         let lower = path.to_lowercase();
@@ -347,11 +461,23 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, PlatformError> {
     if !files.iter().any(|f| f.path == project_file) {
         return Err(invalid("the module project is not in the file list"));
     }
+    let launcher = kind.launcher.then(|| {
+        v.pointer("/entry/launcher")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    });
+    if let Some(script) = &launcher
+        && !(script.ends_with(".py") && files.iter().any(|f| &f.path == script))
+    {
+        return Err(invalid("the module launcher is not in the file list"));
+    }
     Ok(Manifest {
         version,
         exe,
         project,
         godot,
+        launcher,
         disk_bytes,
         min_vram_bytes: v.get("min_vram_bytes").and_then(Value::as_u64).unwrap_or(0),
         files,
@@ -410,9 +536,9 @@ fn installed_dir(root: &Path) -> Option<PathBuf> {
 /// Fails on any file in the installed tree that the manifest does not list (a DLL beside the
 /// executable, an `override.cfg`, a replaced helper), on any link, and on a tree too large to be
 /// the module. Only `<project>/.godot/` is exempt; the launch deletes it.
-fn check_no_extra_files(dir: &Path, m: &Manifest) -> Result<(), String> {
+fn check_no_extra_files(kind: &Kind, dir: &Path, m: &Manifest) -> Result<(), String> {
     let mut listed: BTreeSet<String> = m.files.iter().map(|f| f.path.to_lowercase()).collect();
-    listed.insert(MANIFEST.to_lowercase());
+    listed.insert(kind.manifest.to_lowercase());
     let cache = format!("{}/{GODOT_CACHE}", m.project).to_lowercase();
     let unreadable = |p: &str| format!("{p} cannot be listed");
     let mut stack = vec![(dir.to_path_buf(), String::new())];
@@ -450,19 +576,47 @@ fn check_no_extra_files(dir: &Path, m: &Manifest) -> Result<(), String> {
     Ok(())
 }
 
-/// Reads and checks the installed module: manifest, every listed file's size and SHA-256, and
-/// that nothing else is in the folder.
-fn verify_installed(dir: &Path) -> Result<Manifest, String> {
-    let mp = dir.join(MANIFEST);
+/// Deletes what earlier removals of one module left in `parent`: real folders directly inside it
+/// whose name is `prefix` and then digits and hyphens. A link or junction is left alone, and
+/// `remove_dir_all` does not follow one found inside. Best effort: a folder still in use stays.
+fn clear_removed(parent: &Path, prefix: &str) {
+    for entry in fs::read_dir(parent).into_iter().flatten().flatten() {
+        let ours = entry.file_name().to_str().is_some_and(|name| {
+            name.strip_prefix(prefix).is_some_and(|rest| {
+                !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+            })
+        });
+        // `DirEntry::file_type` does not follow links: a junction is not a directory here.
+        if ours && entry.file_type().is_ok_and(|t| t.is_dir()) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// The manifest of an installed version folder.
+fn read_manifest(kind: &Kind, dir: &Path) -> Result<Manifest, String> {
+    let mp = dir.join(kind.manifest);
     let meta = fs::metadata(&mp).map_err(|_| "the module manifest is missing".to_string())?;
     if meta.len() > MAX_MANIFEST_BYTES {
         return Err("the module manifest is too large".into());
     }
-    let m =
-        parse_manifest(&fs::read(&mp).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let m = parse_manifest(kind, &fs::read(&mp).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
     if dir.file_name().map(|n| n.to_string_lossy().to_string()) != Some(m.version.clone()) {
         return Err("the module folder does not match its manifest version".into());
     }
+    Ok(m)
+}
+
+#[cfg(test)]
+fn verify_installed(dir: &Path) -> Result<Manifest, String> {
+    verify_as(&CINEMATIC, dir)
+}
+
+/// Reads and checks the installed module: manifest, every listed file's size and SHA-256, and
+/// that nothing else is in the folder.
+fn verify_as(kind: &Kind, dir: &Path) -> Result<Manifest, String> {
+    let m = read_manifest(kind, dir)?;
     for f in &m.files {
         let (sha, n) = sha256_file(&dir.join(&f.path))
             .map_err(|_| format!("{} is missing or unreadable", f.path))?;
@@ -473,18 +627,23 @@ fn verify_installed(dir: &Path) -> Result<Manifest, String> {
             ));
         }
     }
-    check_no_extra_files(dir, &m)?;
+    check_no_extra_files(kind, dir, &m)?;
     Ok(m)
 }
 
+#[cfg(test)]
 fn status_of(root: &Path) -> Status {
+    status_as(&CINEMATIC, root)
+}
+
+fn status_as(kind: &Kind, root: &Path) -> Status {
     let Some(dir) = installed_dir(root) else {
         return Status {
-            reason: Some("The Cinematic View module is not installed. Install it from Settings with a module zip and its .sha256 file.".into()),
+            reason: Some(kind.absent.into()),
             ..Status::default()
         };
     };
-    match verify_installed(&dir) {
+    match verify_as(kind, &dir) {
         Ok(m) => Status {
             installed: true,
             verified: true,
@@ -595,7 +754,12 @@ fn recover_aside(root: &Path) {
 /// copies. If anything fails the old versions are put back and the error is returned, so a failed
 /// replacement (for instance a running Cinematic View that locks its executable) never leaves the
 /// user without a module.
-fn swap_in(root: &Path, new_tree: &Path, version: &str) -> Result<(), PlatformError> {
+fn swap_in_as(
+    kind: &Kind,
+    root: &Path,
+    new_tree: &Path,
+    version: &str,
+) -> Result<(), PlatformError> {
     // Not cleared first: after a failed put-back it may hold the only copy of the old module.
     let aside = root.join(format!("{OLD_PREFIX}{}", std::process::id()));
     let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
@@ -633,7 +797,8 @@ fn swap_in(root: &Path, new_tree: &Path, version: &str) -> Result<(), PlatformEr
     if let Err(e) = attempt {
         let note = put_back(&moved);
         return Err(invalid(format!(
-            "the module could not be replaced ({e}); the previous module is kept{note}. Close the Cinematic View and try again"
+            "the module could not be replaced ({e}); the previous module is kept{note}. Close the {} and try again",
+            kind.window
         )));
     }
     // The new version is in place. Leftovers of this or an earlier replacement are now garbage.
@@ -651,7 +816,8 @@ fn swap_in(root: &Path, new_tree: &Path, version: &str) -> Result<(), PlatformEr
 /// the module's identity after every check passed and before anything is extracted; returning
 /// `false` cancels (`Ok(None)`) and an error stops the install. The confirmation is also where a
 /// caller takes the lock that keeps the Cinematic View from running during the swap.
-pub fn install_zip(
+pub(crate) fn install_as(
+    kind: &Kind,
     root: &Path,
     zip_path: &Path,
     confirm: &dyn Fn(&Plan) -> Result<bool, PlatformError>,
@@ -675,12 +841,13 @@ pub fn install_zip(
     recover_aside(root);
     clear_staging(root);
     let staging = root.join(format!("{STAGING_PREFIX}{}", std::process::id()));
-    let result = stage_and_swap(root, zip_path, zip_len, &declared, &staging, confirm);
+    let result = stage_and_swap(kind, root, zip_path, zip_len, &declared, &staging, confirm);
     remove_path(&staging);
     result
 }
 
 fn stage_and_swap(
+    kind: &Kind,
     root: &Path,
     zip_path: &Path,
     zip_len: u64,
@@ -722,17 +889,20 @@ fn stage_and_swap(
         )));
     }
     let manifest_bytes = {
-        let mut e = zip
-            .by_name(MANIFEST)
+        let e = zip
+            .by_name(kind.manifest)
             .map_err(|_| invalid("the zip has no module manifest"))?;
-        if e.size() > MAX_MANIFEST_BYTES {
+        // The size the zip declares is not trusted: what inflates is bounded.
+        let mut b = Vec::new();
+        e.take(MAX_MANIFEST_BYTES + 1)
+            .read_to_end(&mut b)
+            .map_err(err)?;
+        if b.len() as u64 > MAX_MANIFEST_BYTES {
             return Err(invalid("the module manifest is too large"));
         }
-        let mut b = Vec::new();
-        e.read_to_end(&mut b).map_err(err)?;
         b
     };
-    let m = parse_manifest(&manifest_bytes)?;
+    let m = parse_manifest(kind, &manifest_bytes)?;
     // Every entry of the zip is the manifest or a listed file; nothing else is extracted.
     let listed: BTreeMap<&str, &FileEntry> = m.files.iter().map(|f| (f.path.as_str(), f)).collect();
     for i in 0..zip.len() {
@@ -741,7 +911,8 @@ fn stage_and_swap(
         if e.is_dir() {
             continue;
         }
-        if e.enclosed_name().is_none() || (name != MANIFEST && !listed.contains_key(name.as_str()))
+        if e.enclosed_name().is_none()
+            || (name != kind.manifest && !listed.contains_key(name.as_str()))
         {
             return Err(invalid(format!(
                 "the zip holds a file the manifest does not list: {name:?}"
@@ -797,23 +968,42 @@ fn stage_and_swap(
             )));
         }
     }
-    fs::write(tree.join(MANIFEST), &manifest_bytes).map_err(err)?;
+    fs::write(tree.join(kind.manifest), &manifest_bytes).map_err(err)?;
     // Nothing is replaced unless the new tree passes the check the launch will run.
-    verify_installed(&tree).map_err(|e| {
+    verify_as(kind, &tree).map_err(|e| {
         invalid(format!(
             "the extracted module failed its integrity check: {e}"
         ))
     })?;
-    swap_in(root, &tree, &m.version)?;
-    Ok(Some(status_of(root)))
+    swap_in_as(kind, root, &tree, &m.version)?;
+    Ok(Some(status_as(kind, root)))
+}
+
+#[cfg(test)]
+fn swap_in(root: &Path, new_tree: &Path, version: &str) -> Result<(), PlatformError> {
+    swap_in_as(&CINEMATIC, root, new_tree, version)
+}
+
+#[cfg(test)]
+fn install_zip(
+    root: &Path,
+    zip_path: &Path,
+    confirm: &dyn Fn(&Plan) -> Result<bool, PlatformError>,
+) -> Result<Option<Status>, PlatformError> {
+    install_as(&CINEMATIC, root, zip_path, confirm)
+}
+
+#[cfg(test)]
+fn uninstall(root: &Path) -> Result<Status, PlatformError> {
+    uninstall_as(&CINEMATIC, root)
 }
 
 /// Removes every installed version and any staging folder.
-pub fn uninstall(root: &Path) -> Result<Status, PlatformError> {
+fn uninstall_as(kind: &Kind, root: &Path) -> Result<Status, PlatformError> {
     if root.exists() {
         fs::remove_dir_all(root).map_err(err)?;
     }
-    Ok(status_of(root))
+    Ok(status_as(kind, root))
 }
 
 /// A checked launch: the executable, the fixed arguments and the hash the executable must still
@@ -825,6 +1015,67 @@ pub struct Launch {
     exe_sha256: String,
 }
 
+/// A verified installed module: where its parts are and what its executable must still be.
+#[derive(Debug)]
+pub(crate) struct Installed {
+    pub exe: PathBuf,
+    pub project: PathBuf,
+    pub launcher: Option<PathBuf>,
+    exe_bytes: u64,
+    exe_sha256: String,
+}
+
+impl Installed {
+    /// Hashes the executable once more through a handle that denies writers. The caller keeps the
+    /// handle while it starts the process.
+    pub(crate) fn lock_executable(&self) -> Result<fs::File, PlatformError> {
+        lock_checked(&self.exe, self.exe_bytes, &self.exe_sha256)
+    }
+}
+
+fn lock_checked(exe: &Path, bytes: u64, sha256: &str) -> Result<fs::File, PlatformError> {
+    let mut f = open_read_locked(exe).map_err(err)?;
+    let (sha, n) = sha256_reader(&mut f).map_err(err)?;
+    if n != bytes || sha != sha256 {
+        return Err(invalid(
+            "the module executable changed after it was checked; it was not started",
+        ));
+    }
+    Ok(f)
+}
+
+/// Verifies the installed module. With `fresh_cache`, Godot's cache folder is deleted so the
+/// process starts from the verified files only.
+fn installed_as(kind: &Kind, root: &Path, fresh_cache: bool) -> Result<Installed, PlatformError> {
+    let dir = installed_dir(root)
+        .ok_or_else(|| invalid(format!("the {} module is not installed", kind.name)))?;
+    let m = verify_as(kind, &dir).map_err(|e| {
+        invalid(format!(
+            "the installed module failed its integrity check: {e}"
+        ))
+    })?;
+    let cache = dir.join(&m.project).join(GODOT_CACHE);
+    if fresh_cache && cache.symlink_metadata().is_ok() {
+        fs::remove_dir_all(&cache).map_err(|e| {
+            invalid(format!(
+                "the module's Godot cache could not be cleared: {e}"
+            ))
+        })?;
+    }
+    let exe_entry = m
+        .files
+        .iter()
+        .find(|f| f.path == m.exe)
+        .ok_or_else(|| invalid("the module executable is not in the file list"))?;
+    Ok(Installed {
+        exe: dir.join(&m.exe),
+        project: dir.join(&m.project),
+        launcher: m.launcher.as_ref().map(|l| dir.join(l)),
+        exe_bytes: exe_entry.bytes,
+        exe_sha256: exe_entry.sha256.clone(),
+    })
+}
+
 /// Verifies the installed module and returns the executable and the fixed arguments for a run
 /// folder and a pack folder (both resolved by the Studio). Godot's cache folder is deleted so the
 /// process starts from the verified files only.
@@ -833,27 +1084,7 @@ pub fn launch_command(
     run_dir: &Path,
     env_dir: &Path,
 ) -> Result<Launch, PlatformError> {
-    let dir =
-        installed_dir(root).ok_or_else(|| invalid("the Cinematic View module is not installed"))?;
-    let m = verify_installed(&dir).map_err(|e| {
-        invalid(format!(
-            "the installed module failed its integrity check: {e}"
-        ))
-    })?;
-    let cache = dir.join(&m.project).join(GODOT_CACHE);
-    if cache.symlink_metadata().is_ok() {
-        fs::remove_dir_all(&cache).map_err(|e| {
-            invalid(format!(
-                "the module's Godot cache could not be cleared: {e}"
-            ))
-        })?;
-    }
-    let exe = dir.join(&m.exe);
-    let exe_entry = m
-        .files
-        .iter()
-        .find(|f| f.path == m.exe)
-        .ok_or_else(|| invalid("the module executable is not in the file list"))?;
+    let installed = installed_as(&CINEMATIC, root, true)?;
     let mut args = Vec::new();
     // On this Windows machine (RX 7700 XT, driver 32.0.31041) Godot's Vulkan swap chain fails on
     // every frame ("Couldn't get Vulkan surface capabilities", VkResult -13) and the window stays
@@ -863,7 +1094,7 @@ pub fn launch_command(
     }
     args.extend([
         "--path".to_string(),
-        dir.join(&m.project).display().to_string(),
+        installed.project.display().to_string(),
         "--".to_string(),
         "--run".to_string(),
         run_dir.display().to_string(),
@@ -873,10 +1104,10 @@ pub fn launch_command(
         "auto".to_string(),
     ]);
     Ok(Launch {
-        exe,
+        exe: installed.exe,
         args,
-        exe_bytes: exe_entry.bytes,
-        exe_sha256: exe_entry.sha256.clone(),
+        exe_bytes: installed.exe_bytes,
+        exe_sha256: installed.exe_sha256,
     })
 }
 
@@ -895,13 +1126,7 @@ fn open_read_locked(exe: &Path) -> std::io::Result<fs::File> {
 /// Hashes the executable once more, through a handle that denies writers, and starts it while that
 /// handle is still open.
 pub fn spawn_checked(l: &Launch) -> Result<Child, PlatformError> {
-    let mut f = open_read_locked(&l.exe).map_err(err)?;
-    let (sha, n) = sha256_reader(&mut f).map_err(err)?;
-    if n != l.exe_bytes || sha != l.exe_sha256 {
-        return Err(invalid(
-            "the module executable changed after it was checked; it was not started",
-        ));
-    }
+    let f = lock_checked(&l.exe, l.exe_bytes, &l.exe_sha256)?;
     let child = Command::new(&l.exe)
         .args(&l.args)
         .stdin(Stdio::null())
@@ -935,6 +1160,75 @@ pub async fn cinematic_status(state: State<'_, AppState>) -> Result<Status, Plat
     blocking(move || Ok(modules.status())).await
 }
 
+/// The file picker, the confirmation and the install of one module; `None` when the user cancels.
+/// `busy` refuses up front while the module's programs run. `hold` runs after the confirmation and
+/// returns what keeps them from starting until the install ends.
+pub(crate) fn install_from_file<G>(
+    app: &tauri::AppHandle,
+    modules: &Modules,
+    log: &Path,
+    busy: &dyn Fn() -> Result<(), PlatformError>,
+    hold: &dyn Fn() -> Result<G, PlatformError>,
+) -> Result<Option<Status>, PlatformError> {
+    let kind = modules.kind;
+    // One install or uninstall at a time, from before the picker to the end.
+    let _op = modules.begin_op()?;
+    // Refused up front; the check after the confirmation is the one that counts, because a window
+    // can be opened while the user reads the dialog.
+    busy()?;
+    let picked = app
+        .dialog()
+        .file()
+        .set_title(format!(
+            "Choose a {} module (vv-{}-x.y.z.zip, with its .sha256 beside it)",
+            kind.name, kind.id
+        ))
+        .add_filter(format!("{} module", kind.name), &["zip"])
+        .blocking_pick_file();
+    let Some(zip_path) = picked.and_then(|f| f.into_path().ok()) else {
+        return Ok(None);
+    };
+    // The user confirms first, without any lock; then `hold` takes the locks and checks again.
+    // What it returns stays in `held` until the install ends.
+    let held = std::cell::RefCell::new(None);
+    let ask = |p: &Plan| -> Result<bool, PlatformError> {
+        let yes = app
+            .dialog()
+            .message(format!(
+                "Install {} {} (Godot {}, {} MB on disk)?\n\nSHA-256 of the zip:\n{}\n\nThe .sha256 file beside the zip matches, so the zip is intact. That does not show who built it: compare the SHA-256 above with a value from a source you trust. Studio then checks every extracted file against the module manifest.",
+                kind.name,
+                p.version,
+                p.godot,
+                p.disk_bytes / 1_048_576,
+                p.sha256
+            ))
+            .title(format!("Install the {} module", kind.name))
+            .kind(MessageDialogKind::Info)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "Install".into(),
+                "Cancel".into(),
+            ))
+            .blocking_show();
+        if !yes {
+            return Ok(false);
+        }
+        *held.borrow_mut() = Some(hold()?);
+        Ok(true)
+    };
+    modules.forget();
+    let s = install_as(kind, &modules.root, &zip_path, &ask).inspect_err(|e| {
+        log_line(log, &format!("{} module install refused: {e}", kind.id));
+    })?;
+    match &s {
+        Some(s) => log_line(
+            log,
+            &format!("{} module installed {:?}", kind.id, s.version),
+        ),
+        None => log_line(log, &format!("{} module install cancelled", kind.id)),
+    }
+    Ok(s)
+}
+
 #[tauri::command]
 pub async fn cinematic_install_from_file(
     app: tauri::AppHandle,
@@ -943,66 +1237,22 @@ pub async fn cinematic_install_from_file(
     let modules = state.modules.clone();
     let log = state.paths.log.clone();
     blocking(move || {
-        // One install or uninstall at a time, from before the picker to the end.
-        let _op = modules.begin_op()?;
-        // Refused up front when the view runs; the check after the confirmation is the one that
-        // counts, because the view can be started while the user reads the dialog.
-        if let Ok(mut slot) = modules.child.try_lock() {
-            ensure_not_running(
-                &mut slot,
-                "the Cinematic View is open; close it before installing or replacing the module",
-            )?;
-        }
-        let picked = app
-            .dialog()
-            .file()
-            .set_title("Choose a Cinematic View module (vv-cinematic-x.y.z.zip, with its .sha256 beside it)")
-            .add_filter("Cinematic View module", &["zip"])
-            .blocking_pick_file();
-        let Some(zip_path) = picked.and_then(|f| f.into_path().ok()) else {
-            return Ok(None);
-        };
-        // The user confirms first, without any lock; then the lock is taken and the Cinematic
-        // View is checked again. The guard stays in `held` until the install ends, so no launch
-        // can start while the module is being replaced.
-        let held = std::cell::RefCell::new(None);
-        let ask = |p: &Plan| -> Result<bool, PlatformError> {
-            let yes = app
-                .dialog()
-                .message(format!(
-                    "Install Cinematic View {} (Godot {}, {} MB on disk)?\n\nSHA-256 of the zip:\n{}\n\nThe .sha256 file beside the zip matches, so the zip is intact. That does not show who built it: compare the SHA-256 above with a value from a source you trust. Studio then checks every extracted file against the module manifest.",
-                    p.version,
-                    p.godot,
-                    p.disk_bytes / 1_048_576,
-                    p.sha256
-                ))
-                .title("Install the Cinematic View module")
-                .kind(MessageDialogKind::Info)
-                .buttons(MessageDialogButtons::OkCancelCustom(
-                    "Install".into(),
-                    "Cancel".into(),
-                ))
-                .blocking_show();
-            if !yes {
-                return Ok(false);
-            }
-            let mut slot = modules.child.lock().map_err(err)?;
-            ensure_not_running(
-                &mut slot,
-                "the Cinematic View is open; close it before installing or replacing the module",
-            )?;
-            *held.borrow_mut() = Some(slot);
-            Ok(true)
-        };
-        modules.forget();
-        let s = install_zip(&modules.root, &zip_path, &ask).inspect_err(|e| {
-            log_line(&log, &format!("cinematic module install refused: {e}"));
-        })?;
-        match &s {
-            Some(s) => log_line(&log, &format!("cinematic module installed {:?}", s.version)),
-            None => log_line(&log, "cinematic module install cancelled"),
-        }
-        Ok(s)
+        const OPEN: &str =
+            "the Cinematic View is open; close it before installing or replacing the module";
+        install_from_file(
+            &app,
+            &modules,
+            &log,
+            &|| match modules.child.try_lock() {
+                Ok(mut slot) => ensure_not_running(&mut slot, OPEN),
+                Err(_) => Ok(()),
+            },
+            &|| {
+                let mut slot = modules.child.lock().map_err(err)?;
+                ensure_not_running(&mut slot, OPEN)?;
+                Ok(slot)
+            },
+        )
     })
     .await
 }
@@ -1248,6 +1498,38 @@ mod tests {
         let s = uninstall(&root).unwrap();
         assert!(!s.installed && !root.exists());
         let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Rewrites the uncompressed size of the first entry, in its local header and in the central
+    /// directory, and the sidecar to match.
+    fn declare_first_size(zp: &Path, size: u32) {
+        let mut b = fs::read(zp).unwrap();
+        let end = b.len() - 22;
+        assert_eq!(&b[end..end + 4], b"PK\x05\x06");
+        let central = u32::from_le_bytes(b[end + 16..end + 20].try_into().unwrap()) as usize;
+        assert_eq!(&b[central..central + 4], b"PK\x01\x02");
+        assert_eq!(&b[..4], b"PK\x03\x04");
+        for at in [22, central + 24] {
+            b[at..at + 4].copy_from_slice(&size.to_le_bytes());
+        }
+        fs::write(zp, &b).unwrap();
+        fs::write(zp.with_file_name("m.zip.sha256"), hex(&b)).unwrap();
+    }
+
+    #[test]
+    fn a_manifest_that_inflates_past_its_declared_size_is_refused() {
+        let d = tmp("inflate");
+        let padding = "x".repeat(MAX_MANIFEST_BYTES as usize);
+        let zp = build_zip(&d, FILES, None, |m| m["padding"] = padding.clone().into());
+        declare_first_size(&zp, 100);
+        let root = d.join("modules").join("cinematic");
+        let error = install_zip(&root, &zp, &|_| Ok(true)).unwrap_err();
+        assert!(
+            error.to_string().contains("manifest is too large"),
+            "{error}"
+        );
+        assert!(!root.join("0.1.0").exists());
+        let _ = fs::remove_dir_all(d);
     }
 
     #[test]

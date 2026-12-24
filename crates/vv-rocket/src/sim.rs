@@ -110,6 +110,7 @@ fn crossing_fraction(z0: f64, vz0: f64, z1: f64, vz1: f64, h: f64) -> f64 {
 }
 
 pub fn simulate(p: &Prepared, keep_states: bool) -> Result<Run, String> {
+    crate::stream_guard::check_execution()?;
     let mut s = State {
         r: p.r0,
         v: p.v0,

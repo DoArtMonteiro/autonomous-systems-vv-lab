@@ -29,6 +29,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import run_budget
 from adversarial_campaign import default_binary
 from replay_workbench import case_integrity, replay_check, sha256_file, trace
 
@@ -256,8 +257,11 @@ def check_result(result: Any) -> None:
 
 
 class GroundVehicleAdapter:
-    def __init__(self, binary: Path | str | None = "default", root: Path = ROOT) -> None:
+    def __init__(self, binary: Path | str | None = "default", root: Path = ROOT, research: str | None = None) -> None:
+        """`research` is the id of a budgeted campaign: every run reserves the budget before it starts.
+        The ground simulator has no reservation check of its own, so this is the Python side only."""
         self.binary = default_binary("vv-lab") if binary == "default" else (Path(binary) if binary else None)
+        self.research = research
         self.root = Path(root)
         self.lock_timeout = LOCK_TIMEOUT_SECONDS
         base = root / "scenarios" / "m6"
@@ -315,6 +319,10 @@ class GroundVehicleAdapter:
         if mission["steps"] > MAX_STEPS:
             raise AdapterError(f"mission exceeds the {MAX_STEPS}-tick bound")
         seed = _int(req.get("seed"), "seed", 0, MAX_SEED)
+        try:
+            run_budget.refuse_protected("ground", [seed])
+        except run_budget.BudgetError as error:
+            raise AdapterError(f"seed refused: {error}") from error
         if req.get("controller") not in CONTROLLERS:
             raise AdapterError(f"controller must be one of {list(CONTROLLERS)}")
         overrides = req.get("overrides", {})
@@ -441,8 +449,20 @@ class GroundVehicleAdapter:
                    "--controller", req["controller"], "--contracts", str(out / "inputs" / "contracts.json"),
                    "--actuator", str(out / "inputs" / "actuator.json"), "--output", str(out),
                    "--max-output-bytes", str(MAX_OUTPUT_BYTES)]
+        def spawn(_item: dict) -> subprocess.CompletedProcess:
+            return subprocess.run(command, capture_output=True, text=True, timeout=RUN_TIMEOUT_SECONDS)
+
         try:
-            done = subprocess.run(command, capture_output=True, text=True, timeout=RUN_TIMEOUT_SECONDS)
+            if self.research:
+                outcome = run_budget.run_budgeted(self.research, [{"seed": req["seed"]}], spawn,
+                                                  f"ground {req['mission']}")[0]
+                if outcome.error is not None:
+                    raise outcome.error
+                done = outcome.result
+            else:
+                done = spawn({"seed": req["seed"]})
+        except run_budget.BudgetError as error:
+            raise AdapterError(f"run budget refused the run: {error}") from error
         except subprocess.TimeoutExpired as error:
             raise AdapterError(f"simulation exceeded {RUN_TIMEOUT_SECONDS} s") from error
         except OSError as error:

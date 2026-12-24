@@ -205,6 +205,19 @@ fn protected_seeds_pinned_parameters_and_out_of_range_faults_are_refused_before_
     .err()
     .unwrap();
     assert!(err.contains("protected"), "{err}");
+    // The G3 candidate ranges are protected for the rocket planner too.
+    for seeds in [
+        json!({"mode": "range", "first": 81990, "count": 20}),
+        json!({"mode": "range", "first": 80880, "count": 30}),
+        json!({"mode": "list", "values": [5000, 81500]}),
+        json!({"mode": "derived", "low": 80000, "high": 80910, "count": 10, "common": true}),
+    ] {
+        let err = plan(&spec(&base, json!({ "seeds": seeds }))).err().unwrap();
+        assert!(
+            err.contains("protected") && err.contains("G3 candidate"),
+            "{err}"
+        );
+    }
 
     // The landing model pins the vehicle: a thrust sweep names the field it refuses.
     let err = plan(&spec(
@@ -536,7 +549,7 @@ fn sigint_stops_the_command_line_with_a_whole_log() {
     let spec_path = dir.join("spec.json");
     let s = spec(
         &landing("m91-nominal.json"),
-        json!({"seeds": {"mode": "range", "first": 7000, "count": 9000}}),
+        json!({"seeds": {"mode": "range", "first": 7400, "count": 9000}}),
     );
     fs::write(&spec_path, &s).unwrap();
     let out = dir.join("out");
@@ -547,6 +560,8 @@ fn sigint_stops_the_command_line_with_a_whole_log() {
         .arg(&out)
         .arg("--threads")
         .arg("1")
+        .arg("--policy")
+        .arg("testing")
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();

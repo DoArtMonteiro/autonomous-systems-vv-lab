@@ -24,6 +24,13 @@ fn print_json<T: serde::Serialize>(value: &T) -> Result<String, String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if matches!(
+        args.first().map(String::as_str),
+        Some("run" | "land" | "replay" | "verify")
+    ) {
+        eprintln!("{}", vv_rocket::stream_guard::EXECUTION_SUSPENDED);
+        return ExitCode::from(3);
+    }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let outcome = match args.as_slice() {
         ["run", case, "--output", out] => run::write_run(&PathBuf::from(case), &PathBuf::from(out))

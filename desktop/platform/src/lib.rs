@@ -16,6 +16,9 @@ pub mod host_sdk;
 pub mod library;
 pub mod seeds;
 pub mod service;
+#[path = "../../../src/stream_guard.rs"]
+pub mod stream_guard;
+pub mod studio_session;
 pub mod validate;
 
 pub use contract::*;
