@@ -309,12 +309,18 @@ jobs:
 
   installer:
     # Clean-checkout build of the Windows installer with desktop/build.ps1, then a silent per-user
-    # install and the real-window UI test against the installed application. It builds the
-    # side-by-side Preview, the only installer released while scientific execution is suspended.
-    # The installer, its SHA-256 and the UI test screenshots are uploaded as artifacts.
-    name: installer (windows-latest)
+    # install and the real-window UI test against the installed application, once for each released
+    # identity: the standard Studio and the Preview that installs next to it. The installer, its
+    # SHA-256 and the UI test screenshots are uploaded as artifacts.
+    name: installer ${{ matrix.artifact }} (windows-latest)
     runs-on: windows-latest
     timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { artifact: vv-lab-studio, product: VV Lab Studio, exe: vv-studio.exe, switches: "-Release" }
+          - { artifact: vv-lab-studio-preview, product: VV Lab Studio Preview, exe: vv-studio-preview.exe, switches: "-Release -SideBySide" }
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -339,7 +345,7 @@ jobs:
 
       - name: Build the domain hosts, the studio and the NSIS installer
         shell: pwsh
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File desktop/build.ps1 -Release -SideBySide
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File desktop/build.ps1 ${{ matrix.switches }}
 
       - name: Record the installer and its SHA-256
         id: installer
@@ -358,9 +364,9 @@ jobs:
         run: |
           $p = Start-Process -FilePath "${{ steps.installer.outputs.path }}" -ArgumentList "/S" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "installer exit code $($p.ExitCode)" }
-          $root = Join-Path $env:LOCALAPPDATA "VV Lab Studio Preview"
+          $root = Join-Path $env:LOCALAPPDATA "${{ matrix.product }}"
           $expected = @(
-            "vv-studio-preview.exe", "uninstall.exe",
+            "${{ matrix.exe }}", "uninstall.exe",
             "domains/rocket-landing/domain.json", "domains/rocket-landing/vv-domain-rocket.exe",
             "domains/ground-vehicle/domain.json", "domains/ground-vehicle/vv-domain-ground.exe", "domains/ground-vehicle/vv-lab.exe",
             "domains/reference-oscillator/domain.json", "domains/reference-oscillator/vv-domain-reference.exe",
@@ -382,7 +388,7 @@ jobs:
           "state=$state" >> $env:GITHUB_OUTPUT
           $report = Join-Path $env:RUNNER_TEMP "self-test.json"
           $said = Join-Path $env:RUNNER_TEMP "self-test.txt"
-          $t = Start-Process -FilePath (Join-Path $root "vv-studio-preview.exe") -ArgumentList "--self-test", "`"$report`"" -Wait -PassThru -RedirectStandardError $said
+          $t = Start-Process -FilePath (Join-Path $root "${{ matrix.exe }}") -ArgumentList "--self-test", "`"$report`"" -Wait -PassThru -RedirectStandardError $said
           if ($state -eq "suspended") {
             if ($t.ExitCode -ne 3 -or (Test-Path $report) -or -not (Select-String -Path $said -SimpleMatch "execution suspended" -Quiet)) {
               throw "a suspended build must refuse the self-test: exit code $($t.ExitCode)"
@@ -406,25 +412,25 @@ jobs:
           $wv = Get-ItemProperty "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" -ErrorAction SilentlyContinue
           Write-Host "WebView2 runtime: $($wv.pv); session: $([Environment]::UserInteractive)"
           python -m pip install --disable-pip-version-check playwright==1.64.1
-          python desktop/studio/tests/ui_smoke.py --exe "$env:LOCALAPPDATA\VV Lab Studio Preview\vv-studio-preview.exe" --owner-allow-release-exe --domains "" --port 9333 --shots "$env:RUNNER_TEMP\ui-shots"
+          python desktop/studio/tests/ui_smoke.py --exe "$env:LOCALAPPDATA\${{ matrix.product }}\${{ matrix.exe }}" --owner-allow-release-exe --domains "" --port 9333 --shots "$env:RUNNER_TEMP\ui-shots"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python desktop/studio/tests/m15_journeys.py --exe "$env:LOCALAPPDATA\VV Lab Studio Preview\vv-studio-preview.exe" --owner-allow-release-exe --domains "" --port 9334 --shots "$env:RUNNER_TEMP\ui-shots-m15"
+          python desktop/studio/tests/m15_journeys.py --exe "$env:LOCALAPPDATA\${{ matrix.product }}\${{ matrix.exe }}" --owner-allow-release-exe --domains "" --port 9334 --shots "$env:RUNNER_TEMP\ui-shots-m15"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python desktop/studio/tests/m16_journeys.py --exe "$env:LOCALAPPDATA\VV Lab Studio Preview\vv-studio-preview.exe" --owner-allow-release-exe --domains "" --environments "" --port 9335 --shots "$env:RUNNER_TEMP\ui-shots-m16"
+          python desktop/studio/tests/m16_journeys.py --exe "$env:LOCALAPPDATA\${{ matrix.product }}\${{ matrix.exe }}" --owner-allow-release-exe --domains "" --environments "" --port 9335 --shots "$env:RUNNER_TEMP\ui-shots-m16"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Uninstall silently
         if: always()
         shell: pwsh
         run: |
-          $u = Join-Path $env:LOCALAPPDATA "VV Lab Studio Preview\uninstall.exe"
+          $u = Join-Path $env:LOCALAPPDATA "${{ matrix.product }}\uninstall.exe"
           if (Test-Path $u) { Start-Process $u -ArgumentList "/S" -Wait }
 
       - name: Upload the installer
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: vv-lab-studio-preview-installer
+          name: ${{ matrix.artifact }}-installer
           path: |
             desktop/target/release/bundle/nsis/*-setup.exe
             desktop/target/release/bundle/nsis/*.sha256
@@ -434,6 +440,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: vv-lab-studio-ui-shots
+          name: ${{ matrix.artifact }}-ui-shots
           path: ${{ runner.temp }}/ui-shots
           if-no-files-found: ignore

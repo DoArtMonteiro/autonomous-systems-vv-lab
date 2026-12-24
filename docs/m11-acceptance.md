@@ -6,7 +6,7 @@ Este ramo integra o M11 em `main` sem o M10 (que fica no PR #15). As verificaç�
 
 ## Instalar
 
-> Desde a versão 0.29.0, a CI guarda só o instalador da Preview, no artefacto `vv-lab-studio-preview-installer`, com o programa `vv-studio-preview.exe`. Ver `docs/m29.md`.
+> Desde a versão 0.29.0, a CI guarda também o instalador da Preview, no artefacto `vv-lab-studio-preview-installer`. Ver `docs/m29.md`.
 
 1. Obter o instalador `VV Lab Studio_0.11.0_x64-setup.exe`: o artefacto `vv-lab-studio-installer` do job `installer` da CI, com o ficheiro `.sha256` ao lado, ou uma construção local com `desktop\build.ps1 -Release` (sem `-Release` o script constrói uma versão de desenvolvimento, sem instalador; em `desktop\target\release\bundle\nsis\`). Duas construções da mesma fonte não são iguais byte a byte (o NSIS e o empacotamento incluem datas); comparar o SHA-256 com o do artefacto que se instala. O instalador não é assinado: o SmartScreen mostra "O Windows protegeu o computador"; escolher "Mais informações" e "Executar mesmo assim".
 2. Correr o instalador. A instalação é por utilizador (sem pedido de administrador) em `%LOCALAPPDATA%\VV Lab Studio\`, com atalho no menu Iniciar e no ambiente de trabalho. O WebView2 já vem no Windows 11; se faltar, o instalador traz o instalador de arranque do WebView2.

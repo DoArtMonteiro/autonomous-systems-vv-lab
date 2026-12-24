@@ -94,7 +94,7 @@ A Windows 11 application that packages the simulators behind a versioned domain 
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File desktop\build.ps1 -Release   # standard installer (desktop\target\release\bundle\nsis); replaces an installed Studio with one that cannot start new runs
-powershell -ExecutionPolicy Bypass -File desktop\build.ps1 -Release -SideBySide   # the released Preview, installs next to an existing Studio
+powershell -ExecutionPolicy Bypass -File desktop\build.ps1 -Release -SideBySide   # the Preview, installs next to an existing Studio
 powershell -ExecutionPolicy Bypass -File desktop\build.ps1            # development build, no installer
 ```
 

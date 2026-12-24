@@ -155,8 +155,10 @@ class BuildScript(unittest.TestCase):
 
     def test_the_ci_installer_job_builds_with_release_and_declares_the_owner_flag_on_the_installed_exe(self):
         ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-        # The standard installer would take scientific execution away from an installed Studio.
-        self.assertEqual(re.findall(r"desktop/build\.ps1 (-Release.*)", ci), ["-Release -SideBySide"])
+        self.assertIn("desktop/build.ps1 ${{ matrix.switches }}", ci)
+        # Both released installers, each with the identity its switches build.
+        for product, exe, switches in (("VV Lab Studio", "vv-studio.exe", "-Release"), ("VV Lab Studio Preview", "vv-studio-preview.exe", "-Release -SideBySide")):
+            self.assertIn(f'product: {product}, exe: {exe}, switches: "{switches}" }}', ci)
         launches = [line for line in ci.splitlines() if "desktop/studio/tests/" in line and "LOCALAPPDATA" in line]
         self.assertTrue(launches)
         for line in launches:
