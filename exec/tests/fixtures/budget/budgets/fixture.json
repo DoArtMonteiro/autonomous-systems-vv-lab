@@ -1,0 +1,20 @@
+{
+  "schema": "vvlab-run-budget/1",
+  "campaign_id": "fixture",
+  "max_runs": 3000,
+  "allowed_seeds": [
+    [
+      5000,
+      5099
+    ],
+    [
+      42000,
+      42999
+    ]
+  ],
+  "preregistration": {
+    "path": "docs/fixture.md",
+    "commit": "abcdef1"
+  },
+  "created": "2026-11-28"
+}

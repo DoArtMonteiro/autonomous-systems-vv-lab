@@ -80,8 +80,7 @@ export async function showAtlas() {
   const cine = h('section', { class: 'at-cine', 'aria-label': 'Cinematic View' });
   const page = h('div', { class: 'at' },
     h('header', { class: 'at-head' },
-      h('p', { class: 'eyebrow' }, 'Environments and cinematic experiences'),
-      h('h1', null, 'Choose where the mission flies.'),
+      h('h1', null, 'Environments'),
       h('p', { class: 'at-lede' }, 'Real places built from open geographic data: orthophotos, lidar and survey terrain, OpenStreetMap buildings and lidar-measured vegetation. Each pack is integrity-checked on this machine before it is listed: file hashes, grid sizes and its own geodetic check points. The simulation runs on flat ground in every case; the landscape is context, never an input to the physics.'),
       status),
     grid, cine);
@@ -92,8 +91,7 @@ export async function showAtlas() {
   let envs = [];
   // The Cinematic section does not depend on the packs: it is drawn whether or not they could be read.
   cine.append(h('div', null,
-    h('p', { class: 'eyebrow' }, 'Cinematic View'),
-    h('h2', null, 'The same record, rendered for the eye'),
+    h('h2', null, 'Cinematic View: the same record, rendered for the eye'),
     h('p', { class: 'small' }, 'An optional replay window with physically based lighting, atmosphere, volumetric plume and terrain detail. It reads the stored run record and the environment pack and never simulates: positions, attitude, throttle and events are those of the record, and the verdicts are hidden until the end of playback. Open it from a rocket landing in the mission player.'),
     h('p', { class: 'small at-cine-status', 'aria-live': 'polite' }, 'Checking the module: the first check reads all of its files, which takes a few seconds…')));
   // The check is slow only the first time; after a while the text says it is still working, never silence.

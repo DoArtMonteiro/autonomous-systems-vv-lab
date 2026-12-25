@@ -11,8 +11,9 @@ import { axisStyle, cursorLine, cssVar } from '../charts.js';
 import { sceneFor, sceneKind } from '../scenes/registry.js';
 import { TimeCursor } from '../cursor.js';
 import { api } from '../api.js';
+import { INCLUDED, showTogether, sourcesDiffer, suspended, writtenForOneVersion } from '../runs.js';
 import { toast, errorText, askName } from '../ui.js';
-import { indexNumbers, reqView, reqLabel, safetyWording, SAFETY_NOTE, headlineChange, statusLine, DERIVED_NOTE } from '../requirements.js';
+import { indexNumbers, reqView, reqLabel, safetyWording, SAFETY_NOTE, headlineChange, statusLine, DERIVED_NOTE, expectationGloss } from '../requirements.js';
 
 const MAX = 8;
 let root;
@@ -32,10 +33,14 @@ export async function showCompare(opts) {
   if (opts && opts.runIds) {
     await open(opts.runIds.slice(0, MAX), opts.errors || [], opts.demo || null, opts.name || null, opts.labels || null);
   } else if (!cmp) {
-    clear(root).append(h('div', { class: 'settings' },
-      h('h1', null, 'Nothing to compare yet'),
-      h('p', { class: 'dim' }, 'Tick several controllers in Configure, run a multi-run mission or demonstration, or select up to eight runs in Runs.'),
-      h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn btn-primary', onclick: () => navigate('prepare') }, 'Configure'), h('button', { type: 'button', class: 'btn', onclick: () => navigate('library') }, 'Runs'))));
+    const pair = INCLUDED.filter((x) => x.domain === 'launch-ascent');
+    clear(root).append(h('div', { class: 'page' },
+      h('div', { class: 'page-head' }, h('h1', null, 'Compare runs'), h('p', null, 'Up to eight runs on one time axis: where they part, which signals differ, and which requirement each one meets.')),
+      h('ul', { class: 'open-list' }, h('li', null, h('button', { type: 'button', class: 'open-row', dataset: { action: 'compare-included' }, onclick: () => navigate('compare', { runIds: pair.map((x) => x.id), labels: pair.map((x) => x.label) }) },
+        h('b', null, 'Two launches, one orbit'), h('span', null, 'The two included ascents side by side: one reaches orbit, one falls short.')))),
+      h('div', { class: 'row' },
+        h('button', { type: 'button', class: 'btn btn-primary', onclick: () => navigate('library', { tab: 'runs' }) }, 'Choose stored runs'),
+        suspended() ? null : h('button', { type: 'button', class: 'btn', onclick: () => navigate('prepare') }, 'Configure new runs'))));
   } else {
     requestAnimationFrame(() => resizeCharts());
   }
@@ -48,9 +53,13 @@ function dispose() {
   for (const c of cmp.charts || []) c.u.destroy();
   if (cmp.ro) cmp.ro.disconnect();
   cmp = null;
+  showTogether('compare');
 }
 
-async function open(runIds, errors, demo, name, given) {
+async function open(runIds, errors, curated, name, given) {
+  // Runs played from the Lab or the library have a narrative but no expected result to compare with.
+  const demo = curated && curated.look_at ? curated : null;
+  showTogether('compare');
   clear(root).append(h('div', { class: 'busy-overlay' }, h('p', null, `Loading ${runIds.length} run records…`)));
   const records = [];
   const loadErrors = [...errors];
@@ -84,13 +93,15 @@ async function open(runIds, errors, demo, name, given) {
 function build() {
   clear(root);
   const { records, labels, colours, cat } = cmp;
+  const held = records.map((r) => r.record);
+  showTogether('compare', held);
   const saveBtn = h('button', { type: 'button', class: 'btn', disabled: records.length < 2, onclick: () => save() }, 'Save comparison…');
   const head = h('header', { class: 'cmp-head' },
     h('div', { class: 'cmp-head-row' },
       h('h1', null, cmp.name || (cmp.demo ? cmp.demo.title : `Comparison of ${records.length} runs`)),
       h('span', { class: 'dim small' }, cmp.domainIds.length === 1 ? `${domainById(cmp.domainIds[0]) ? domainById(cmp.domainIds[0]).manifest.name : cmp.domainIds[0]}` : `${cmp.domainIds.length} domains`),
       h('div', { class: 'spacer' }), saveBtn),
-    cmp.demo ? h('div', { class: 'demo-banner' }, h('div', null, h('span', { class: 'dim' }, 'Expected, stated by the domain: '), prose(cmp.demo.expectation)),
+    cmp.demo ? h('div', { class: 'demo-banner' }, writtenForOneVersion(held), h('div', null, h('span', { class: 'dim' }, 'Expected, stated by the domain: '), prose(cmp.demo.expectation), expectationGloss(cmp.demo.expectation) ? h('div', { class: 'small dim demo-gloss' }, expectationGloss(cmp.demo.expectation)) : null),
       cmp.demo.look_at.length ? h('div', { class: 'small' }, h('span', { class: 'dim' }, 'Look at: '), cmp.demo.look_at.map(prose).join(' · ')) : null) : null,
     h('div', { class: 'run-legend', role: 'list', 'aria-label': 'Runs in this comparison' }, records.map((r, i) => {
       const rec = r.record;
@@ -108,7 +119,7 @@ function build() {
         h('span', { class: 'key-count' }, failureCount(rec)),
         h('span', { class: 'key-sub', title: `${rt.controller} · seed ${rt.seed} · ${r.id}` }, `${rt.controller} · seed ${rt.seed} · ${r.id}`));
     })),
-    h('p', { class: 'cmp-shared', dataset: { shared: '1' } }, conditionsShared(records.map((r) => r.record.request), cat).text + '.'),
+    h('p', { class: 'cmp-shared', dataset: { shared: '1' } }, conditionsShared(held.map((r) => r.request), cat, sourcesDiffer(held)).text + '.'),
     headlines(),
     h('p', { class: 'small dim cmp-safety-note' }, SAFETY_NOTE),
     cmp.errors.length ? h('div', { class: 'cmp-errors', role: 'alert' }, h('strong', null, `${cmp.errors.length} run${cmp.errors.length > 1 ? 's' : ''} could not be included`),

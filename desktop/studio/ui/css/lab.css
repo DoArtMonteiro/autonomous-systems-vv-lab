@@ -11,7 +11,7 @@
 .lab-grid { display: grid; grid-template-columns: minmax(260px, 320px) minmax(360px, 1fr) minmax(380px, 1.15fr); gap: 16px; align-items: start; }
 .lab-col { min-width: 0; padding: 14px 16px 16px; border: 1px solid var(--rule); border-radius: 8px; background: var(--bg-1); display: grid; gap: 10px; align-content: start; }
 .lab-edit { position: static; }
-.lab-h { margin: 0; font: var(--t-micro, 600 10.5px/1.2 var(--display)); letter-spacing: .14em; text-transform: uppercase; color: var(--fg-3); }
+.lab-h { margin: 0; font: var(--t-micro, 600 10.5px/1.2 var(--display)); color: var(--fg-3); }
 .lab-h2 { margin: 0 0 4px; font-size: 12px; font-weight: 600; color: var(--fg-2); }
 .lab-run { margin: 0; font-size: 13.5px; color: var(--fg-1); line-height: 1.4; }
 .lab-id { margin: 0; color: var(--fg-3); word-break: break-all; }
@@ -61,6 +61,7 @@
 .lab-table-wrap { overflow-x: auto; }
 .lab-table td.st-pass { color: var(--pass); }
 .lab-table td.st-fail { color: var(--fail); }
+.lab-table td.st-held { color: var(--fg-1); }
 .lab-table td.is-better { color: var(--pass); }
 .lab-table td.is-worse { color: var(--fail); }
 .lab-table tr.is-flip td:first-child { box-shadow: inset 3px 0 0 var(--accent); padding-left: 6px; }
@@ -69,6 +70,7 @@
 .lab-gen { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .lab-gen p { margin: 0; }
 .lab-gen-n { font: 600 26px/1.1 var(--mono); color: var(--fg-1); }
+.lab-gen-caveat { margin: 0 0 6px; font-size: 13.5px; font-weight: 600; color: var(--fg-1); }
 .lab-sweep-ctl .select { width: auto; max-width: 240px; }
 .lab-chart { width: 100%; max-width: 520px; height: auto; display: block; }
 .lab-chart-zero { stroke: var(--fail); stroke-dasharray: 4 3; stroke-width: 1; }
@@ -91,7 +93,7 @@
 @media (prefers-reduced-motion: reduce) { .lab * { transition: none !important; } }
 
 /* Largest change, cells with value and margin, the reason a button is off. */
-.lab-headline { margin: 0; padding: 8px 10px; border-left: 3px solid var(--accent); background: var(--accent-wash); font-size: 13.5px; line-height: 1.4; color: var(--fg-1); overflow-wrap: anywhere; }
+.lab-headline { margin: 0; padding: 8px 10px; border-left: 1px solid var(--rule-strong); background: var(--accent-wash); font-size: 13.5px; line-height: 1.4; color: var(--fg-1); overflow-wrap: anywhere; }
 .lab-cell-v, .lab-cell-m { display: block; }
 .lab-cell-m { font-size: 12px; color: var(--fg-3); }
 .lab-table td, .lab-table th { vertical-align: top; }

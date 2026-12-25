@@ -303,6 +303,7 @@ impl ActuatorModel {
     /// Cria o modelo e combina a semente da missão com a semente do atuador.
     pub fn new(config: ActuatorConfig, mission_seed: u64, steps: u32) -> Result<Self, String> {
         config.validate(steps)?;
+        crate::stream_guard::check_xorshift()?;
         let cancel_pending_on_fallback = config.cancel_pending_on_fallback;
         let mut faults = config.faults;
         faults.sort_by(|left, right| left.id().cmp(right.id()));
@@ -578,10 +579,7 @@ fn combine_seeds(mission_seed: u64, actuator_seed: u64) -> u64 {
 }
 
 fn splitmix64(mut value: u64) -> u64 {
-    value = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    value ^ (value >> 31)
+    crate::stream_guard::advance(&mut value).expect("SplitMix64")
 }
 
 #[cfg(test)]

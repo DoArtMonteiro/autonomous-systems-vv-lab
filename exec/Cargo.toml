@@ -18,7 +18,7 @@ vv-rocket = { path = "../crates/vv-rocket" }
 # M14: the ground vehicle of M1 to M6, linked as a library through its public API only.
 autonomous-systems-vv-lab = { path = ".." }
 serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.151"
+serde_json = "=1.0.157"
 sha2 = "=0.10.9"
 
 [profile.release]

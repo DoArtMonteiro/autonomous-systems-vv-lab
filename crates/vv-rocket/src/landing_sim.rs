@@ -95,6 +95,8 @@ struct Cycle {
 }
 
 pub fn simulate_landing(prep: &PreparedLanding) -> Result<LandingRun, String> {
+    crate::stream_guard::check_execution()?;
+    crate::stream_guard::check_seed(prep.seed)?;
     let truth = &prep.truth;
     let dt = prep.dt;
     let period = prep.controller.control_period_steps;

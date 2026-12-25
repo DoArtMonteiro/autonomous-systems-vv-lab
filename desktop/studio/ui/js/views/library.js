@@ -1,5 +1,7 @@
-// The research library: stored runs (searchable and filterable, with editable label, notes and
-// tags), saved scenarios and saved comparisons. Up to eight runs can be selected and compared.
+// Recordings: everything that can be played back or opened again. Play sessions of the simulator,
+// stored simulated runs (searchable and filterable, with editable label, notes and tags), the
+// recordings shipped with the Studio, saved scenarios and saved comparisons. Up to eight runs can be
+// selected and compared.
 
 import { h, clear, icon, words, nextId } from '../dom.js';
 import { api } from '../api.js';
@@ -10,13 +12,17 @@ import { displayRunLabel, conditionsName } from '../model.js';
 import { verdictGlyph } from '../verification.js';
 import { toast, errorText } from '../ui.js';
 import { openSaved, openRequest } from './prepare.js';
+import { mountSessions } from './play.js';
+import { INCLUDED, suspended } from '../runs.js';
+import { kindChip } from '../kinds.js';
+import { DOMAIN_NAMES } from '../experiences.js';
 
 let root;
 let navigate = () => {};
 let runs = [];
 let scenarios = [];
 let comparisons = [];
-let tab = 'runs';
+let tab = 'sessions';
 let filter = { q: '', domain: '', outcome: '', safety: '' };
 let selected = null;
 const picked = new Set();
@@ -29,6 +35,7 @@ export function initLibrary(el, nav) {
 
 export async function showLibrary(opts) {
   if (opts && opts.select) { selected = opts.select; tab = 'runs'; }
+  if (opts && opts.tab) tab = opts.tab;
   await refresh();
 }
 
@@ -43,15 +50,37 @@ async function refresh() {
 
 function render() {
   clear(root);
-  const tabs = [['runs', `Runs`, runs.length], ['scenarios', 'Saved scenarios', scenarios.length], ['comparisons', 'Saved comparisons', comparisons.length]];
-  const tabBar = h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Library sections', style: { borderBottom: 0, padding: 0 } },
-    tabs.map(([id, text, n]) => h('button', { type: 'button', role: 'tab', class: 'tab', 'aria-selected': String(tab === id), onclick: () => { tab = id; render(); } }, text, h('span', { class: 'count' }, String(n)))));
-  const head = h('div', { class: 'lib-head' }, h('h1', null, 'Runs'), tabBar, h('div', { class: 'spacer' }),
-    h('span', { class: 'dim small mono lib-path', title: state.info ? state.info.library : '' }, state.info ? state.info.library : ''),
-    h('button', { type: 'button', class: 'btn', onclick: () => api.reveal(null).catch((e) => toast(errorText(e), 'error')) }, icon('folder'), 'Open library folder'));
-  if (tab === 'runs') root.append(h('div', { class: 'lib' }, head, filters(), runTable()));
-  else if (tab === 'scenarios') root.append(h('div', { class: 'lib' }, head, h('div'), savedList(scenarios, 'scenario')));
-  else root.append(h('div', { class: 'lib' }, head, h('div'), savedList(comparisons, 'comparison')));
+  const tabs = [['sessions', 'Play sessions'], ['runs', 'Simulated runs', runs.length + INCLUDED.length], ['scenarios', 'Saved scenarios', scenarios.length], ['comparisons', 'Saved comparisons', comparisons.length]];
+  const tabBar = h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Kinds of recording' },
+    tabs.map(([id, text, n]) => h('button', { type: 'button', role: 'tab', class: 'tab', dataset: { tab: id }, 'aria-selected': String(tab === id), onclick: () => { tab = id; render(); } }, text, n === undefined ? null : h('span', { class: 'count' }, String(n)))));
+  const head = h('div', { class: 'lib-head' },
+    h('div', { class: 'lib-title' }, h('h1', null, 'Recordings'), h('p', null, WHAT[tab])),
+    tab === 'sessions' ? null : h('button', { type: 'button', class: 'btn', title: state.info ? state.info.library : '', onclick: () => api.reveal(null).catch((e) => toast(errorText(e), 'error')) }, icon('folder'), 'Open library folder'));
+  const page = h('div', { class: ['lib', `lib-${tab}`] }, head, tabBar);
+  root.append(page);
+  if (tab === 'sessions') {
+    const host = h('div', { class: 'lib-play' });
+    page.append(host);
+    mountSessions(host);
+  } else if (tab === 'runs') page.append(includedList(), filters(), runTable());
+  else page.append(savedList(tab === 'scenarios' ? scenarios : comparisons, tab === 'scenarios' ? 'scenario' : 'comparison'));
+}
+
+const WHAT = {
+  sessions: 'What you drove and flew in Play. Replaying one opens the simulator window and changes nothing.',
+  runs: 'Simulated runs of the declared models, each with its request, its record and the verifier’s conclusions.',
+  scenarios: 'Conditions saved from Configure, ready to open again.',
+  comparisons: 'Sets of runs saved from Compare.',
+};
+
+function includedList() {
+  return h('section', { class: 'lib-included', 'aria-label': 'Included with Studio' },
+    h('h2', null, 'Included with Studio'),
+    h('ul', null, INCLUDED.map((x) => h('li', { dataset: { included: x.id } },
+      h('div', null, h('b', null, x.title), h('span', { class: 'dim' }, ` ${DOMAIN_NAMES[x.domain]}. ${x.label}.`)),
+      kindChip('recorded', 'Included'),
+      h('button', { type: 'button', class: 'btn btn-sm', 'aria-label': `Watch ${x.title}`, onclick: () => navigate('mission', { included: x.id }) }, 'Watch'),
+      h('button', { type: 'button', class: 'btn btn-sm btn-quiet', 'aria-label': `Analyse ${x.title}`, onclick: () => navigate('run', { runId: x.id }) }, 'Analyse')))));
 }
 
 function domainName(id) {
@@ -200,7 +229,7 @@ function drawRows() {
   const count = root.querySelector('#lib-count');
   if (count) count.textContent = `${list.length} of ${runs.length} runs`;
   if (!list.length) {
-    tbody.append(h('tr', null, h('td', { colspan: '11', class: 'empty' }, runs.length ? 'No run matches the search and filters.' : 'The library has no runs yet. Run a mission from the library or configure one.')));
+    tbody.append(h('tr', null, h('td', { colspan: '11', class: 'empty' }, runs.length ? 'No run matches the search and filters.' : suspended() ? 'No run is stored on this computer. The included recordings above can be watched and analysed.' : 'No run is stored yet. Run a mission, or configure one in the Lab.')));
     return;
   }
   for (const m of list) {
@@ -247,6 +276,13 @@ function select(id) {
   drawDetail();
 }
 
+/** Plays one stored run in the mission player, from its record. */
+async function watch(m) {
+  try {
+    navigate('mission', { runs: [{ runId: m.run_id, record: await loadRecord(m.run_id), label: m.label || controllerLabel(m) }], title: m.label || scenarioLabel(m), summary: `${scenarioLabel(m)}, ${controllerLabel(m)}, seed ${m.summary.seed}. A stored run, played back from its record.` });
+  } catch (e) { toast(errorText(e), 'error'); }
+}
+
 function drawDetail() {
   if (!detailHost) return;
   clear(detailHost);
@@ -256,7 +292,7 @@ function drawDetail() {
   const notes = h('textarea', { class: 'input', rows: '5', maxlength: '4000', id: 'lib-notes' }, m.notes);
   const tags = h('input', { class: 'input', value: m.tags.join(', '), id: 'lib-tags', placeholder: 'comma separated' });
   const status = h('span', { class: 'small dim', 'aria-live': 'polite' });
-  const save = h('button', { type: 'button', class: 'btn btn-primary', onclick: async () => {
+  const save = h('button', { type: 'button', class: 'btn', onclick: async () => {
     save.disabled = true;
     try {
       const t = tags.value.split(',').map((x) => x.trim()).filter(Boolean);
@@ -275,7 +311,8 @@ function drawDetail() {
     h('div', { class: 'row', style: { justifyContent: 'space-between' } }, h('h2', null, m.label || scenarioLabel(m)), h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Close details', onclick: () => { select(null); mainEl.classList.add('no-detail'); } }, icon('close'))),
     h('p', { class: 'mono dim small' }, `${m.run_id} · host ${m.host_sha256.slice(0, 12)}…`),
     h('div', { class: 'row' },
-      h('button', { type: 'button', class: 'btn', onclick: () => navigate('run', { runId: m.run_id, meta: m }) }, 'Open run'),
+      h('button', { type: 'button', class: 'btn btn-primary', dataset: { action: 'watch-run' }, onclick: () => watch(m) }, 'Watch'),
+      h('button', { type: 'button', class: 'btn', onclick: () => navigate('run', { runId: m.run_id, meta: m }) }, 'Analyse'),
       h('button', { type: 'button', class: 'btn btn-quiet', onclick: async () => {
         try { const rec = await api.record(m.run_id); openRequest(rec.request); } catch (e) { toast(errorText(e), 'error'); }
       } }, 'Configure a variant')),

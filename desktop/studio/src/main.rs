@@ -6,7 +6,8 @@
 //!
 //! Locations (Windows):
 //! - domain hosts: `<install dir>/domains/<id>/` (read-only, replaced by updates);
-//! - research library: `Documents/VV Lab Library/` (runs, scenarios, comparisons, exports and
+//! - research library: `Documents/VV Lab Library/`, or `VV Lab Library Preview` for the
+//!   side-by-side application (`guard::Installed`) (runs, scenarios, comparisons, exports and
 //!   M13 investigations), kept by uninstall;
 //! - Discovery Lab (M13): the investigation engine `<install dir>/engines/vv-exec.exe` and the
 //!   claims under `<install dir>/discovery/claims/`, run as child processes (see `discovery.rs`);
@@ -14,7 +15,9 @@
 //!   user imports under `Documents/VV Lab Library/environments/` (see `geo.rs`); no network;
 //! - optional modules (M17): the Cinematic View, installed from a verified zip under
 //!   `<app local data>/modules/cinematic/<version>/` (see `modules.rs`);
-//! - preferences and log: the per-user application config and log directories.
+//! - preferences and log: the per-user application config and log directories;
+//! - playable simulation (M28): the verified `horizon` module, or in development builds the
+//!   launcher named by the development launcher (see `horizon.rs`).
 //!
 //! `vv-studio --self-test <report.json>` runs headless: it starts the platform, runs and replays the
 //! first demonstration of every user-facing domain, writes a JSON report and exits 0 when all pass.
@@ -23,6 +26,8 @@
 
 mod discovery;
 mod geo;
+mod guard;
+mod horizon;
 mod modules;
 mod packages;
 
@@ -73,6 +78,15 @@ struct AppInfo {
     ready: bool,
     start: Option<StartReport>,
     start_error: Option<String>,
+    execution: Execution,
+}
+
+/// Whether this build may start new simulations, as the guard itself answers. The interface reads
+/// it to say so before anything is pressed; every command still checks the guard on its own.
+#[derive(Serialize)]
+struct Execution {
+    allowed: bool,
+    reason: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -164,8 +178,35 @@ async fn blocking<T: Send + 'static>(
 // ---------------------------------------------------------------------------------- commands
 
 #[tauri::command]
+fn read_explore_positions(samples: Vec<[i32; 2]>) -> Result<usize, String> {
+    use vv_platform::studio_session::{End, MAX_FRAMES, Sample, Session};
+    if samples.is_empty()
+        || samples.len() > MAX_FRAMES
+        || samples
+            .iter()
+            .flatten()
+            .any(|v| !(4000..=96000).contains(v))
+    {
+        return Err("invalid recorded positions".into());
+    }
+    let points: Vec<_> = samples.into_iter().map(|[x, y]| Sample { x, y }).collect();
+    let mut session = Session::recorded(&points, 45).map_err(|_| "invalid recording")?;
+    for (i, point) in points.iter().enumerate() {
+        let frame = session.step(i as u32 + 1).map_err(|_| "recording order")?;
+        if frame.sample != *point {
+            return Err("recording mismatch".into());
+        }
+    }
+    session
+        .finish(End::Closed)
+        .map_err(|_| "recording closed")?;
+    Ok(points.len())
+}
+
+#[tauri::command]
 fn app_info(state: State<AppState>) -> AppInfo {
     let start = state.start.lock().ok().and_then(|s| s.clone());
+    let execution = vv_platform::stream_guard::check_execution();
     AppInfo {
         version: VERSION.into(),
         contract: format!("vv-domain {CONTRACT_MAJOR}.{CONTRACT_MINOR}"),
@@ -173,6 +214,10 @@ fn app_info(state: State<AppState>) -> AppInfo {
         ready: matches!(start, Some(Ok(_))),
         start_error: start.as_ref().and_then(|s| s.as_ref().err().cloned()),
         start: start.and_then(Result::ok),
+        execution: Execution {
+            allowed: execution.is_ok(),
+            reason: execution.err(),
+        },
     }
 }
 
@@ -448,7 +493,19 @@ fn discovery_paths(app: &tauri::App, library: &Path) -> discovery::DiscoveryPath
             .map(PathBuf::from)
             .unwrap_or_else(|| res.join("discovery").join("claims")),
         investigations: library.join("investigations"),
+        evidence: std::env::var_os("VVLAB_EVIDENCE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| res.join("discovery").join("evidence")),
     }
+}
+
+/// The research library of this identity when `VVLAB_LIBRARY` does not name one. A development build
+/// always has the variable: the guard refuses it otherwise.
+fn default_library(identifier: &str, documents: Option<PathBuf>) -> PathBuf {
+    let folder = guard::Installed::of(identifier)
+        .unwrap_or(guard::Installed::Release)
+        .library_folder();
+    documents.unwrap_or_default().join(folder)
 }
 
 fn resolve_paths(app: &tauri::App) -> Paths {
@@ -462,13 +519,7 @@ fn resolve_paths(app: &tauri::App) -> Paths {
     domains.extend(env_dirs("VVLAB_EXTRA_DOMAINS"));
     let library = std::env::var_os("VVLAB_LIBRARY")
         .map(PathBuf::from)
-        .or_else(|| {
-            resolver
-                .document_dir()
-                .ok()
-                .map(|d| d.join("VV Lab Library"))
-        })
-        .unwrap_or_else(|| PathBuf::from("VV Lab Library"));
+        .unwrap_or_else(|| default_library(&app.config().identifier, resolver.document_dir().ok()));
     // VVLAB_CONFIG puts preferences and the log in one folder, so tests never touch a real profile.
     let override_config = std::env::var_os("VVLAB_CONFIG").map(PathBuf::from);
     let config = override_config.clone().unwrap_or_else(|| {
@@ -509,6 +560,10 @@ fn check(name: impl Into<String>, pass: bool, detail: Value) -> Value {
 
 /// Headless acceptance check used on clean machines: no window, a JSON report, an exit status.
 fn self_test(report_path: &Path) -> i32 {
+    if let Err(why) = vv_platform::stream_guard::check_execution() {
+        eprintln!("{why}");
+        return 3;
+    }
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf))
@@ -615,7 +670,15 @@ fn self_test(report_path: &Path) -> i32 {
 }
 
 fn main() {
+    // The runtime guard comes first: before --self-test, Tauri, WebView2 or anything that reads or
+    // writes data. `generate_context!` only builds the compiled-in configuration in memory (it writes
+    // nothing), so the identifier can be read from it first. The release identifier skips the guard;
+    // every other build needs the launch token of the authorised launcher (see `guard.rs`).
+    let context: tauri::Context<tauri::Wry> = tauri::generate_context!();
+    let identifier = context.config().identifier.clone();
     let args: Vec<String> = std::env::args().collect();
+    guard::enforce(&identifier, &args);
+    let development = guard::Installed::of(&identifier).is_none();
     if args.get(1).map(String::as_str) == Some("--self-test") {
         let path = args
             .get(2)
@@ -633,7 +696,7 @@ fn main() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .setup(|app| {
+        .setup(move |app| {
             let paths = resolve_paths(app);
             log_line(&paths.log, &format!("start {VERSION}"));
             let disc = discovery::Discovery::new(discovery_paths(app, &paths.library));
@@ -642,10 +705,11 @@ fn main() {
                 &format!("engine {}", disc.paths.engine.display()),
             );
             let geo = Arc::new(geo::Geo::new(geo_paths(app, &paths.library)));
-            // VVLAB_MODULES replaces the modules folder, for development builds only: the module
-            // is an executable the Studio launches, so an installed Studio must never take its
-            // location from the environment. No release-build test uses it.
-            let modules_root = cfg!(debug_assertions)
+            // VVLAB_MODULES replaces the modules folder, for development identities only (the guard
+            // has checked it lies in the launch token's folder): the module is an executable the
+            // Studio launches, so the installed Studio, which has the release identifier, never takes
+            // its location from the environment. It is keyed on the identity, not on the build profile.
+            let modules_root = development
                 .then(|| std::env::var_os("VVLAB_MODULES"))
                 .flatten()
                 .map(PathBuf::from)
@@ -655,11 +719,16 @@ fn main() {
                         .ok()
                         .map(|d| d.join("modules"))
                 })
-                .unwrap_or_else(|| paths.library.join(".modules"))
-                .join("cinematic");
+                .unwrap_or_else(|| paths.library.join(".modules"));
+            app.manage(horizon::Horizon::new(
+                development,
+                std::env::var_os(horizon::ENV_LAUNCHER),
+                std::env::var_os(horizon::ENV_PYTHON),
+                modules_root.join("horizon"),
+            ));
             app.manage(AppState {
                 geo,
-                modules: modules::Modules::new(modules_root),
+                modules: modules::Modules::new(modules_root.join("cinematic")),
                 discovery: disc,
                 paths: paths.clone(),
                 platform: RwLock::new(None),
@@ -679,6 +748,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            read_explore_positions,
             app_info,
             list_domains,
             restart_platform,
@@ -703,6 +773,8 @@ fn main() {
             discovery::list_claims,
             discovery::list_investigations,
             discovery::investigation,
+            discovery::list_evidence,
+            discovery::evidence_package,
             discovery::investigate,
             discovery::verify_investigation,
             discovery::cancel_investigation,
@@ -718,8 +790,17 @@ fn main() {
             modules::cinematic_install_from_file,
             modules::cinematic_uninstall,
             modules::cinematic_launch,
+            horizon::horizon_running,
+            horizon::horizon_state,
+            horizon::horizon_image,
+            horizon::horizon_start,
+            horizon::horizon_replay,
+            horizon::horizon_graphics,
+            horizon::horizon_module_status,
+            horizon::horizon_module_install,
+            horizon::horizon_module_uninstall,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("the studio could not start")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event
@@ -728,4 +809,26 @@ fn main() {
                 log_line(&state.paths.log, "exit");
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_installed_identity_opens_its_own_library() {
+        let documents = || Some(PathBuf::from("Documents"));
+        let of = |config: &str| {
+            let config: Value = serde_json::from_str(config).unwrap();
+            default_library(config["identifier"].as_str().unwrap(), documents())
+        };
+        assert_eq!(
+            of(include_str!("../tauri.release.conf.json")),
+            Path::new("Documents").join("VV Lab Library")
+        );
+        assert_eq!(
+            of(include_str!("../tauri.sidebyside.conf.json")),
+            Path::new("Documents").join("VV Lab Library Preview")
+        );
+    }
 }

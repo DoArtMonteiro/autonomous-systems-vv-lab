@@ -17,6 +17,8 @@ pub mod model;
 pub mod prng;
 pub mod run;
 pub mod sim;
+#[path = "../../../src/stream_guard.rs"]
+pub mod stream_guard;
 pub mod verify;
 
 use sha2::{Digest, Sha256};
@@ -47,6 +49,10 @@ pub fn source_sha256() -> String {
         ("src/math.rs", include_str!("math.rs")),
         ("src/model.rs", include_str!("model.rs")),
         ("src/prng.rs", include_str!("prng.rs")),
+        (
+            "../../../src/stream_guard.rs",
+            include_str!("../../../src/stream_guard.rs"),
+        ),
         ("src/run.rs", include_str!("run.rs")),
         ("src/sim.rs", include_str!("sim.rs")),
         ("src/verify.rs", include_str!("verify.rs")),

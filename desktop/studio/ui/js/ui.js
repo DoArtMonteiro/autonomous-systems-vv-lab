@@ -117,9 +117,9 @@ export const SHORTCUTS = [
   ['Shift + Left / Right', 'Step ten samples'],
   ['[ and ]', 'Previous or next event'],
   ['Home / End', 'Start or end of the run'],
-  ['Ctrl + Enter', 'Run the mission being prepared'],
+  ['Ctrl + Enter', 'On Play, start the session; elsewhere, run the mission being configured'],
   ['Ctrl + K', 'Command and search palette'],
-  ['1 to 8', 'Go to Home, Missions, Investigate, Configure, Analyse, Compare, Records, Settings'],
+  ['1 to 6', 'Go to Home, Play, Missions, Recordings, Lab, Settings'],
   ['?', 'This help'],
   ['Escape', 'Close a dialog or panel'],
 ];

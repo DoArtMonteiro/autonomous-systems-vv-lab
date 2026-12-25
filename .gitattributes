@@ -9,3 +9,5 @@
 *.u16 binary
 *.jpg binary
 *.png binary
+exec/tests/fixtures/budget/** -text
+*.diff text eol=lf

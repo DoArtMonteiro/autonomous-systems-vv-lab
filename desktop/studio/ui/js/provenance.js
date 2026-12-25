@@ -4,6 +4,7 @@
 import { h, clear, icon, shortHash, num, prose } from './dom.js';
 import { api } from './api.js';
 import { toast, errorText } from './ui.js';
+import { offWhenSuspended, suspendedNote } from './runs.js';
 
 /** Puts the current verdicts next to the stored outcome on the run page (null removes the note). */
 function markStoredVerdicts(detail) {
@@ -17,8 +18,10 @@ export function provenancePanel(runId, record, meta) {
   const p = record.provenance || {};
   const replayOut = h('div', { class: 'replay-out', 'aria-live': 'polite' });
   const exportOut = h('div', { class: 'export-out', 'aria-live': 'polite' });
-  const replayBtn = h('button', { type: 'button', class: 'btn', 'data-action': 'replay', onclick: () => doReplay() }, icon('replay'), 'Replay and verify');
+  const replayBtn = h('button', { type: 'button', class: 'btn', 'data-action': 'replay', onclick: () => doReplay() }, icon('replay'), 'Recompute and verify');
+  offWhenSuspended(replayBtn);
   const exportBtn = h('button', { type: 'button', class: 'btn', onclick: () => doExport() }, icon('export'), 'Export evidence…');
+  offWhenSuspended(exportBtn);
 
   async function doReplay() {
     replayBtn.disabled = true;
@@ -32,9 +35,10 @@ export function provenancePanel(runId, record, meta) {
       const reeval = earlier ? rep.checks.find((c) => c.name === 'verdicts re-evaluated under current rules') : null;
       markStoredVerdicts(reeval ? reeval.detail : null);
       clear(replayOut).append(
-        h('div', { class: ['replay-verdict', reeval ? 'v-partial' : ok ? 'v-pass' : 'v-unsafe'] },
-          h('span', { class: 'glyph' }, icon(ok && !reeval ? 'check' : 'warn')),
-          h('strong', null, reeval ? 'Verified, but the stored verdicts are not the current ones' : earlier ? 'Verified against its own record' : ok ? 'Verified' : 'Rejected'),
+        // What was recomputed is the evidence, not the run's result: a pass is drawn neutral, not in the green of a met requirement.
+        h('div', { class: ['replay-verdict', reeval ? 'v-partial' : ok ? 'v-held' : 'v-unsafe'] },
+          h('span', { class: 'glyph' }, icon(ok && !reeval ? 'shield' : 'warn')),
+          h('strong', null, reeval ? 'Evidence integrity: verified, but the stored verdicts are not the current ones' : earlier ? 'Evidence integrity: verified against its own record' : ok ? 'Evidence integrity: verified' : 'Evidence integrity: rejected'),
           h('span', { class: 'dim' }, reeval
             ? 'Recorded by an earlier build. The timebases, channels, other metrics and events agree with the recomputation, but the verdicts listed below differ from the ones the current rules give; the outcome, requirements and metrics shown for this run are the stored ones.'
             : earlier
@@ -46,7 +50,7 @@ export function provenancePanel(runId, record, meta) {
           h('span', null, c.name),
           c.detail ? h('span', { class: 'mono dim small' }, c.detail) : null))));
     } catch (e) {
-      clear(replayOut).append(h('p', { class: 'error-text', role: 'alert' }, `Replay failed: ${errorText(e)}`));
+      clear(replayOut).append(h('p', { class: 'error-text', role: 'alert' }, `Recomputing failed: ${errorText(e)}`));
     } finally {
       replayBtn.disabled = false;
     }
@@ -82,6 +86,7 @@ export function provenancePanel(runId, record, meta) {
   const req = record.request;
   return h('div', { class: 'prov' },
     h('div', { class: 'prov-actions' }, replayBtn, exportBtn),
+    suspendedNote(),
     replayOut,
     exportOut,
     h('table', { class: 'kv' }, h('tbody', null,

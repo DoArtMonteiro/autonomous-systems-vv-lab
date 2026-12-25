@@ -59,6 +59,7 @@ pub fn not_applicable(reason: &str, tolerance_m: f64) -> Convergence {
 
 /// Step-halving study of a rigid-body case with `levels` step sizes (at least 3).
 pub fn rigid_body(case_bytes: &[u8], levels: u32, tolerance_m: f64) -> Result<Convergence, String> {
+    autonomous_systems_vv_lab::stream_guard::check_execution()?;
     if !(3..=MAX_LEVELS).contains(&levels) {
         return Err(format!("levels must be in [3, {MAX_LEVELS}]"));
     }

@@ -92,6 +92,7 @@ fn execute_inner(
     actuator_config: Option<&ActuatorConfig>,
     controller_policy: ControllerPolicyV1,
 ) -> Result<CoreOutput, LabError> {
+    crate::stream_guard::check_xorshift().map_err(|e| LabError(e.into()))?;
     let mut recorder = Recorder::new();
     let mut rng = XorShift64Star::new(seed);
     let mut actuator = actuator_config

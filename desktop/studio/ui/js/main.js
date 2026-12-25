@@ -1,5 +1,5 @@
-// Entry point: startup state while the platform starts in the shell, theme, routing between the six
-// workspaces, global keyboard shortcuts and the command palette.
+// Entry point: startup state while the platform starts in the shell, theme, routing between the five
+// sections and their pages, global keyboard shortcuts and the command palette.
 
 import { api, logUiError } from './api.js';
 import { h, clear, prose } from './dom.js';
@@ -11,18 +11,24 @@ import { initCompare, showCompare, compareKey, rethemeCompare } from './views/co
 import { initLibrary, showLibrary } from './views/library.js';
 import { initSettings, showSettings } from './views/settings.js';
 import { initDiscover, showDiscover, rethemeDiscover } from './views/discover.js';
+import { refOfHash } from './investigation-status.js';
 import { initHome, showHome } from './views/home.js';
 import { initMissions, showMissions } from './views/missions.js';
 import { initPlayer, showPlayer, leavePlayer, playerKey, rethemePlayer, playerState } from './views/player.js';
 import { initLab, showLab, labState } from './views/lab.js';
 import { initVehicles, showVehicles } from './views/vehicles.js';
 import { initAtlas, showAtlas } from './views/atlas.js';
+import { initPlay, showPlay, playPrimary } from './views/play.js';
+import { cautionFor, suspended, SUSPENDED_TITLE } from './runs.js';
 import { EXPERIENCES } from './experiences.js';
 import { summarySafetyText } from './requirements.js';
 
-// Keyboard digits follow this order; `mission` (the player) has no digit and lights "Missions".
-const VIEWS = ['home', 'missions', 'discover', 'prepare', 'run', 'compare', 'library', 'settings', 'mission', 'lab', 'vehicles', 'environments'];
-const NAV_OF = { mission: 'missions' };
+const VIEWS = ['home', 'play', 'explore', 'missions', 'mission', 'vehicles', 'environments', 'library', 'discover', 'run', 'compare', 'lab', 'prepare', 'settings'];
+/** Every page belongs to one section of the top bar; keyboard digits 1 to 6 open the sections. */
+const SECTION = { home: 'home', play: 'play', explore: 'play', missions: 'missions', mission: 'missions', vehicles: 'missions', environments: 'missions', library: 'recordings', discover: 'lab', run: 'lab', compare: 'lab', lab: 'lab', prepare: 'lab', settings: 'settings' };
+const DIGITS = ['home', 'play', 'missions', 'library', 'discover', 'settings'];
+/** Pages that work while the simulation platform is starting or failed to start. */
+const STANDALONE = new Set(['home', 'play', 'explore']);
 let currentView = null;
 
 // ----------------------------------------------------------------------------- theme
@@ -42,24 +48,30 @@ on('theme', () => { rethemeRun(); rethemeCompare(); rethemeDiscover(); rethemePl
 
 // ----------------------------------------------------------------------------- routing
 
+window.addEventListener('message', async event => {
+  const frame = document.querySelector('#view-explore iframe');
+  if (!frame || event.source !== frame.contentWindow || event.data?.kind !== 'explore-recorded') return;
+  const { samples, revision } = event.data;
+  if (!Array.isArray(samples) || !samples.length || samples.length > 12000 || !Number.isSafeInteger(revision)) return;
+  try {
+    const checked = await window.__TAURI__.core.invoke('read_explore_positions', { samples });
+    frame.contentWindow.postMessage({ revision, checked }, '*');
+  } catch {
+    frame.contentWindow.postMessage({ revision, checked: false }, '*');
+  }
+});
+
 export async function navigate(view, opts) {
   if (!VIEWS.includes(view)) return;
+  const frame = document.querySelector('#view-explore iframe');
+  if (frame && view === 'explore' && !frame.src) frame.src = frame.dataset.src;
+  if (frame && frame.src) frame.contentWindow.postMessage({ exploreActive: view === 'explore' }, '*');
   currentView = view;
+  showCaution();
+  gateStartup();
   if (view !== 'mission') leavePlayer();
   for (const v of VIEWS) document.getElementById(`view-${v}`).hidden = v !== view;
-  for (const b of document.querySelectorAll('.nav-btn')) {
-    if (b.dataset.view === (NAV_OF[view] || view)) b.setAttribute('aria-current', 'page');
-    else b.removeAttribute('aria-current');
-  }
-  // The "More" menu of a narrow window stands for the workspaces it holds.
-  const moreBtn = document.getElementById('nav-more');
-  if (moreBtn) {
-    const inMore = [...document.querySelectorAll('.nav-more-item')].some((b) => b.dataset.view === (NAV_OF[view] || view));
-    if (inMore) moreBtn.setAttribute('aria-current', 'page'); else moreBtn.removeAttribute('aria-current');
-    for (const b of document.querySelectorAll('.nav-more-item')) {
-      if (b.dataset.view === (NAV_OF[view] || view)) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
-    }
-  }
+  markNavigation(view);
   try {
     if (view === 'home') showHome();
     else if (view === 'missions') showMissions(opts);
@@ -73,13 +85,55 @@ export async function navigate(view, opts) {
     else if (view === 'lab') await showLab(opts);
     else if (view === 'vehicles') showVehicles();
     else if (view === 'environments') await showAtlas();
+    else if (view === 'play') await showPlay(opts);
   } catch (e) {
     logUiError(`navigate ${view}: ${e && e.stack ? e.stack : JSON.stringify(e)}`);
     toast(errorText(e), 'error');
   }
 }
 
+/** The caution about the runs the current view shows together. It sits between the navigation and the views, so
+ *  no density, fold, scroll or rebuild inside a view can take it off the screen. */
+const caution = h('div', { class: 'caution', id: 'caution', role: 'note', hidden: true });
+document.getElementById('view').before(caution);
+function showCaution() {
+  const said = cautionFor(currentView);
+  caution.hidden = !said;
+  clear(caution);
+  if (said) caution.append(h('b', null, said[0]), ` ${said[1]}`);
+}
+on('together', showCaution);
+
 // ----------------------------------------------------------------------------- startup
+
+// The platform's startup and its failure cover only the pages that need a domain host.
+let platformUp = false;
+function gateStartup() {
+  document.getElementById('startup').hidden = platformUp || STANDALONE.has(currentView);
+}
+
+/** Lights the section and the page, and shows the pages of a section that has more than one. */
+function markNavigation(view) {
+  const section = SECTION[view];
+  for (const b of document.querySelectorAll('.nav-top')) {
+    if (b.dataset.section !== section) b.removeAttribute('aria-current');
+    else b.setAttribute('aria-current', b.dataset.view === view ? 'page' : 'true');
+  }
+  for (const b of document.querySelectorAll('.sub-btn')) {
+    if (b.dataset.view === view) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
+  }
+  // The player has its own header and a way back, and needs the height.
+  const sub = document.getElementById('subnav');
+  let any = false;
+  for (const set of sub.querySelectorAll('.subnav-set')) {
+    set.hidden = set.dataset.for !== section || view === 'mission';
+    any = any || !set.hidden;
+  }
+  sub.hidden = !any;
+  const notes = { play: 'Made to be played. Approximate physics, not evidence.', missions: 'Simulated runs, played back from their records.', lab: suspended() ? `${SUSPENDED_TITLE}. Stored runs stay open.` : 'Declared models, recomputable records.' };
+  document.getElementById('subnav-note').textContent = notes[section] || '';
+}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -103,20 +157,23 @@ async function refreshInfo() {
 function startupFailed(title, detail, rejected) {
   const box = document.getElementById('startup');
   box.classList.add('failed');
+  platformUp = false;
   document.getElementById('startup-text').textContent = title;
   const det = clear(document.getElementById('startup-detail'));
   if (detail) det.append(h('p', { class: 'error-text mono' }, detail));
   if (rejected && rejected.length) {
     det.append(h('h3', null, 'Rejected domain directories'), h('ul', null, rejected.map((r) => h('li', { class: 'small' }, h('span', { class: 'mono' }, r.dir), `: ${r.reason}`))));
   }
-  det.append(h('div', { class: 'row', style: { marginTop: '10px' } }, h('button', { type: 'button', class: 'btn btn-primary', onclick: async () => {
+  det.append(h('p', { class: 'dim' }, 'Play and Home work without it.'), h('div', { class: 'row', style: { marginTop: '10px' } }, h('button', { type: 'button', class: 'btn btn-primary', onclick: async () => {
     box.classList.remove('failed');
     document.getElementById('startup-text').textContent = 'Restarting the platform…';
     clear(det);
     try { await api.restartPlatform(); } catch (e) { logUiError(`restart: ${e.message}`); }
     boot();
-  } }, 'Restart the platform')));
-  setStatus('Platform error', 'bad');
+  } }, 'Restart the platform'), h('button', { type: 'button', class: 'btn', onclick: () => navigate('play') }, 'Go to Play')));
+  setStatus('Simulator not started', 'bad');
+  gateStartup();
+  if (currentView === 'home') showHome();
 }
 
 async function boot() {
@@ -152,15 +209,18 @@ async function boot() {
     startupFailed('No usable domain host was found.', state.domains.map((d) => `${d.manifest.id}: ${d.error}`).join('\n') || 'No domain directory was discovered.', state.rejected);
     return;
   }
-  document.getElementById('startup').hidden = true;
+  platformUp = true;
+  gateStartup();
   const broken = state.domains.filter((d) => !d.catalog);
-  setStatus(`${visibleDomains().filter((d) => d.catalog).length} domains ready`, 'ok');
+  setStatus('Models ready', 'ok');
   if (state.rejected.length || broken.length) toast(`${state.rejected.length + broken.length} domain${state.rejected.length + broken.length > 1 ? 's' : ''} could not be loaded; see Settings for the reasons.`, 'error', 8000);
-  navigate(currentView || 'home');
+  const ref = refOfHash(location.hash);
+  if (ref) navigate('discover', { artifactRef: ref });
+  else navigate(currentView || 'home');
 }
 
 on('prefs', ({ key }) => {
-  if (key === 'showDeveloperDomains' && state.info) setStatus(`${visibleDomains().filter((d) => d.catalog).length} domains ready`, 'ok');
+  if (key === 'showDeveloperDomains' && state.info) setStatus('Models ready', 'ok');
 });
 
 // ----------------------------------------------------------------------------- keyboard
@@ -182,7 +242,7 @@ function paletteItems() {
     if (!d.catalog) continue;
     for (const demo of d.catalog.demos) items.push({ group: 'demo', title: demo.title, hint: `${d.manifest.id}, in the analysis workspace`, run: () => startDemo(d.manifest.id, demo.id) });
   }
-  items.push({ group: 'action', title: 'Run the mission being prepared', hint: 'Ctrl+Enter', run: () => { navigate('prepare'); runMission(); } });
+  if (!suspended()) items.push({ group: 'action', title: 'Run the mission being prepared', hint: 'Ctrl+Enter', run: () => { navigate('prepare'); runMission(); } });
   items.push({ group: 'action', title: 'Keyboard shortcuts', hint: '?', run: () => showHelp() });
   items.push({ group: 'action', title: 'Open library folder', run: () => api.reveal(null).catch((e) => toast(errorText(e), 'error')) });
   return items;
@@ -228,12 +288,12 @@ function radioArrow(e) {
 document.addEventListener('keydown', (e) => {
   if (!document.getElementById('modal-root').hidden) return;
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); return; }
-  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); if (currentView !== 'prepare') navigate('prepare'); runMission(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); if (currentView === 'play') { playPrimary(); return; } if (currentView !== 'prepare') navigate('prepare'); runMission(); return; }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (typing(e)) return;
   if (e.key === '?') { e.preventDefault(); showHelp(); return; }
   if (radioArrow(e)) { e.preventDefault(); return; }
-  if (/^[1-8]$/.test(e.key) && !(e.target && e.target.closest && e.target.closest('[role="slider"], input[type="range"]'))) { navigate(VIEWS[Number(e.key) - 1]); e.preventDefault(); return; }
+  if (/^[1-6]$/.test(e.key) && !(e.target && e.target.closest && e.target.closest('[role="slider"], input[type="range"]'))) { navigate(DIGITS[Number(e.key) - 1]); e.preventDefault(); return; }
   if (e.target && e.target.closest && (e.target.closest('button, a, [role="tab"], [role="radio"], summary') && (e.key === ' ' || e.key === 'Enter'))) return;
   if (e.target && e.target.closest && e.target.closest('.r3d canvas') && e.key.startsWith('Arrow')) return;
   let handled = false;
@@ -243,40 +303,8 @@ document.addEventListener('keydown', (e) => {
   if (handled) e.preventDefault();
 });
 
-for (const b of document.querySelectorAll('.nav-btn')) b.addEventListener('click', () => navigate(b.dataset.view));
-
-// Below 1100 px the secondary workspaces collapse into this menu (CSS shows the button). It is a
-// menu button: Enter, Space or Down open it, the arrow keys, Home and End move, Escape closes and
-// returns focus to the button, and choosing an item opens that workspace.
-{
-  const btn = document.getElementById('nav-more');
-  const menu = document.getElementById('nav-more-menu');
-  const items = () => [...menu.querySelectorAll('.nav-more-item')];
-  const close = (focus) => { menu.hidden = true; btn.setAttribute('aria-expanded', 'false'); if (focus) btn.focus(); };
-  const open = (which) => {
-    menu.hidden = false;
-    btn.setAttribute('aria-expanded', 'true');
-    const list = items();
-    (which === 'last' ? list[list.length - 1] : list[0]).focus();
-  };
-  btn.addEventListener('click', () => (menu.hidden ? open('first') : close(true)));
-  btn.addEventListener('keydown', (e) => {
-    if (e.key === 'ArrowDown') { e.preventDefault(); open('first'); }
-    else if (e.key === 'ArrowUp') { e.preventDefault(); open('last'); }
-  });
-  menu.addEventListener('keydown', (e) => {
-    const list = items();
-    const i = list.indexOf(document.activeElement);
-    if (e.key === 'ArrowDown') { e.preventDefault(); list[(i + 1) % list.length].focus(); }
-    else if (e.key === 'ArrowUp') { e.preventDefault(); list[(i - 1 + list.length) % list.length].focus(); }
-    else if (e.key === 'Home') { e.preventDefault(); list[0].focus(); }
-    else if (e.key === 'End') { e.preventDefault(); list[list.length - 1].focus(); }
-    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(true); }
-    else if (e.key === 'Tab') close(false);
-  });
-  for (const b of items()) b.addEventListener('click', () => { close(false); navigate(b.dataset.view); });
-  document.addEventListener('click', (e) => { if (!menu.hidden && !e.target.closest('#nav-more-wrap')) close(false); });
-}
+for (const b of document.querySelectorAll('.nav-btn, .sub-btn')) b.addEventListener('click', () => navigate(b.dataset.view));
+document.getElementById('brand').addEventListener('click', () => navigate('home'));
 document.getElementById('open-help').addEventListener('click', () => showHelp());
 document.getElementById('open-palette').addEventListener('click', () => openPalette());
 
@@ -286,7 +314,13 @@ initPlayer(document.getElementById('view-mission'), navigate);
 initLab(document.getElementById('view-lab'), navigate);
 initVehicles(document.getElementById('view-vehicles'), navigate);
 initAtlas(document.getElementById('view-environments'), navigate);
+initPlay(document.getElementById('view-play'), navigate);
 initDiscover(document.getElementById('view-discover'));
+// An artifact reference (`#artifact=<ref>`) opens the Investigation view on that artifact.
+window.addEventListener('hashchange', () => {
+  const ref = refOfHash(location.hash);
+  if (ref) navigate('discover', { artifactRef: ref });
+});
 initPrepare(document.getElementById('view-prepare'), navigate);
 initRun(document.getElementById('view-run'), navigate);
 initCompare(document.getElementById('view-compare'), navigate);
@@ -307,6 +341,10 @@ window.__studio = {
 (async () => {
   await loadPrefs();
   applyTheme();
+  // Home and Play do not need the platform, so the window is useful while it starts. Checking the
+  // installed simulator reads all of its files, so Home does not wait for it either.
+  state.horizonChecked = api.horizonRunning().catch(() => null).then((s) => { state.horizon = !!(s && s.available); });
+  if (!refOfHash(location.hash)) navigate('home');
   await boot();
 })().catch((e) => {
   logUiError(`boot: ${e && e.stack ? e.stack : JSON.stringify(e)}`);

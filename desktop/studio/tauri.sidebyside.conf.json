@@ -1,0 +1,21 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "VV Lab Studio Preview",
+  "mainBinaryName": "vv-studio-preview",
+  "identifier": "org.vvlab.previewstudio",
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "V&V Lab Studio Preview",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 1024,
+        "minHeight": 640,
+        "center": true,
+        "visible": false,
+        "backgroundColor": "#14100d"
+      }
+    ]
+  }
+}

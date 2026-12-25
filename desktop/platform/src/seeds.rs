@@ -18,6 +18,7 @@ pub fn check_seed(policy: &SeedPolicy, seed: u64) -> Result<(), String> {
             ));
         }
     }
+    crate::stream_guard::check_seed(seed)?;
     Ok(())
 }
 

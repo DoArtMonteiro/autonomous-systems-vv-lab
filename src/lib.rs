@@ -9,6 +9,7 @@ pub mod mission_analysis;
 pub mod model;
 pub mod prng;
 pub mod simulation;
+pub mod stream_guard;
 pub mod temporal;
 mod verifier;
 

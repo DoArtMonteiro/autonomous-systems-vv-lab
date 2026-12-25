@@ -396,6 +396,7 @@ const STREAMS: [[u64; 4]; 2] = [
 /// so turning one dispersion off never shifts another. Disabled dispersions draw nothing.
 pub fn prepare(case: &Case, seed: u64) -> Result<Prepared, String> {
     validate(case)?;
+    crate::stream_guard::check_seed(seed)?;
     let d = &case.dispersions;
     let sigmas = [
         d.thrust_sigma,

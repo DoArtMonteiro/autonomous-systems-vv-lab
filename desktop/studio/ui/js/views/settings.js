@@ -8,6 +8,7 @@ import { toast, errorText } from '../ui.js';
 import { envCard } from '../env-catalogue.js';
 import { listEnvironments, forgetEnvironments, mb } from '../environments.js';
 import { cinematicSection } from '../cinematic.js';
+import { suspended, suspendedNote } from '../runs.js';
 
 let root;
 let reload = async () => {};
@@ -48,7 +49,7 @@ function render() {
   } }, 'Restart platform');
   const start = info.start || {};
   root.append(h('div', { class: 'settings' },
-    h('h1', { style: { paddingBottom: '6px' } }, 'Settings and about'),
+    h('h1', { style: { paddingBottom: '6px' } }, 'Settings'),
     h('section', null, h('h2', null, 'Appearance'), h('div', { class: 'sec-body' }, themeSeg, h('p', { class: 'dim small' }, 'System follows the Windows light or dark setting.'))),
     h('section', null, h('h2', null, 'Domains'),
       h('div', { class: 'sec-body' },
@@ -60,7 +61,9 @@ function render() {
             h('tbody', null, state.rejected.map((r) => h('tr', null, h('td', { class: 'mono' }, r.dir), h('td', null, r.reason)))))) : h('p', { class: 'dim small' }, 'No domain directory was rejected.'),
         h('div', { class: 'row' }, restart, h('span', { class: 'dim small' }, `${start.domains ?? state.domains.length} discovered, ${(start.rejected || []).length} rejected, ${start.recovered ?? 0} interrupted runs cleared at start.`)))),
     environmentsSection(),
+    horizonSection(),
     cinematicSection(),
+    suspended() ? h('section', null, h('h2', null, 'New simulations'), h('div', { class: 'sec-body' }, suspendedNote(), h('p', { class: 'dim small' }, 'There is no switch for this here: the approval is part of the build.'))) : null,
     h('section', null, h('h2', null, 'Library'), h('div', { class: 'sec-body' },
       h('p', { class: 'mono' }, info.library || 'n/a'),
       h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn', onclick: () => api.reveal(null).catch((e) => toast(errorText(e), 'error')) }, 'Open library folder')),
@@ -76,6 +79,31 @@ function render() {
       state.domains.map((d) => h('p', { class: 'dim small' }, h('b', null, `${d.manifest.name}: `), prose(d.manifest.model_validity)))))));
 }
 
+/** The playable simulator: status, install, remove. Recordings are kept when it is removed. */
+function horizonSection() {
+  const body = h('div', { class: 'sec-body', id: 'horizon-settings' }, h('p', { class: 'dim small' }, 'Checking the module…'));
+  const act = async (fn, done) => {
+    try {
+      if (!(await fn())) return;
+      state.horizon = !!(await api.horizonRunning()).available;
+      toast(done, 'ok');
+    } catch (e) { toast(errorText(e), 'error', 9000); }
+    draw();
+  };
+  const draw = async () => {
+    let s;
+    try { s = await api.horizonModuleStatus(); } catch (e) { clear(body).append(h('p', { class: 'dim small' }, `The module status could not be read: ${errorText(e)}`)); return; }
+    clear(body).append(...[
+      h('p', null, s.installed && s.verified ? `Installed, version ${s.version}. Every file matches its manifest.` : s.installed ? `Installed but refused: ${s.reason || 'a file does not match its manifest'}.` : 'Not installed. Play needs it.'),
+      s.installed && s.disk_bytes ? h('p', { class: 'dim small' }, `${mb(s.disk_bytes)} on disk.`) : null,
+      h('div', { class: 'row' },
+        h('button', { type: 'button', class: ['btn', s.installed ? '' : 'btn-primary'], onclick: () => act(api.horizonModuleInstall, 'Horizonte is installed.') }, s.installed ? 'Replace from a file…' : 'Install from a file…'),
+        s.installed ? h('button', { type: 'button', class: 'btn btn-quiet btn-danger', onclick: () => act(api.horizonModuleUninstall, 'Horizonte was removed. Your recordings were kept.') }, 'Remove') : null)].filter(Boolean));
+  };
+  draw();
+  return h('section', null, h('h2', null, 'Horizonte simulator'), body);
+}
+
 function domainTable() {
   return h('table', { class: 'grid-table dom-table' },
     h('thead', null, h('tr', null, ['id', 'name', 'version', 'contract', 'shown', 'capabilities', 'catalog'].map((t) => h('th', null, t)))),
@@ -84,7 +112,7 @@ function domainTable() {
       h('td', null, d.manifest.name),
       h('td', { class: 'mono' }, d.manifest.version),
       h('td', { class: 'mono' }, `${d.manifest.contract.major}.${d.manifest.contract.minor}`),
-      h('td', null, d.manifest.user_facing ? 'product' : h('span', { class: 'tag tag-dev' }, 'developer')),
+      h('td', { style: { whiteSpace: 'nowrap' } }, d.manifest.user_facing ? 'product' : h('span', { class: 'tag tag-dev' }, 'developer')),
       h('td', { class: 'small' }, d.manifest.capabilities.join(', ')),
       h('td', { class: d.error ? 'error-text small' : 'small' }, d.error ? d.error : d.catalog ? `${d.catalog.scenarios.length} scenarios, ${d.catalog.demos.length} demos` : 'n/a')))));
 }

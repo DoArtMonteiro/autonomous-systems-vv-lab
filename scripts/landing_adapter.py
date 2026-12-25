@@ -16,10 +16,14 @@ this class reuses; the verification of a run is per run, so `replay` recomputes 
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
+import subprocess
 from pathlib import Path
 from typing import Any
 
+import run_budget
 from replay_workbench import sha256_file
 from rocket_adapter import (
     CRATE,
@@ -45,6 +49,16 @@ from sim_adapter import (
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL_ID = "rocket-landing"
+
+
+def default_exec_binary() -> Path:
+    return ROOT / "exec" / "target" / "release" / ("vv-exec.exe" if os.name == "nt" else "vv-exec")
+
+
+def land_plan_sha256(case_bytes: bytes, seed: int) -> str:
+    """Plan hash of one landing, as `vv-exec land` computes it: the case bytes and the seed."""
+    return hashlib.sha256(f"vv-land.v1\n{hashlib.sha256(case_bytes).hexdigest()}\n{seed}\n".encode()).hexdigest()
+
 TEMPLATE = CRATE / "landing" / "nominal.json"
 # The case model of the M9.1 policies (adds the two optional ascent-abort gains at their defaults); the
 # baseline and robust cases keep the frozen M9 template byte for byte.
@@ -122,8 +136,14 @@ def _seconds(value: Any, name: str) -> int:
 class LandingAdapter(RocketAdapter):
     """Reuses the rocket adapter's run publication, identity binding and input binding checks."""
 
-    def __init__(self, binary: Path | str | None = "default", root: Path = ROOT) -> None:
+    def __init__(self, binary: Path | str | None = "default", root: Path = ROOT, research: str | None = None,
+                 exec_binary: Path | str | None = "default") -> None:
+        """`research` is the id of a budgeted campaign (`budgets/<id>.json`): every run then reserves the
+        budget first and goes through `vv-exec land --budget-reservation`. Without it the run is a
+        development run through `vv-rocket land`, and protected seeds are still refused."""
         self.binary = default_rocket_binary() if binary == "default" else (Path(binary) if binary else None)
+        self.research = research
+        self.exec_binary = default_exec_binary() if exec_binary == "default" else (Path(exec_binary) if exec_binary else None)
         self.root = Path(root)
         self.lock_timeout = LOCK_TIMEOUT_SECONDS
         self.template = json.loads(TEMPLATE.read_text(encoding="utf-8"))
@@ -171,8 +191,13 @@ class LandingAdapter(RocketAdapter):
             raise AdapterError(f"model must be {MODEL_ID}")
         if req.get("policy") not in POLICIES:
             raise AdapterError(f"policy must be one of {sorted(POLICIES)}")
+        seed = _int(req.get("seed"), "seed", 0, MAX_SEED)
+        try:
+            run_budget.refuse_protected("rocket", [seed])
+        except run_budget.BudgetError as error:
+            raise AdapterError(f"seed refused: {error}") from error
         return {"schema": REQUEST_SCHEMA_V3, "model": MODEL_ID, "policy": req["policy"],
-                "seed": _int(req.get("seed"), "seed", 0, MAX_SEED), "fault": self._fault(req.get("fault"))}
+                "seed": seed, "fault": self._fault(req.get("fault"))}
 
     @staticmethod
     def _fault(value: Any) -> dict[str, Any] | None:
@@ -216,10 +241,35 @@ class LandingAdapter(RocketAdapter):
         (out / "inputs").mkdir(parents=True)
         (out / "inputs" / "request.json").write_bytes(_canonical(req))
         (out / "inputs" / "case.json").write_bytes(_canonical(self.case_for(req)))
-        done = self._call("land", str(out / "inputs" / "case.json"), "--seed", str(req["seed"]), "--output", str(out))
+        case = out / "inputs" / "case.json"
+        done = self._land_budgeted(req, case, out) if self.research else self._call(
+            "land", str(case), "--seed", str(req["seed"]), "--output", str(out))
         # Exit 2 means a requirement or invariant failed or the vehicle did not land: artifacts are valid.
         if done.returncode not in (0, 2) or not all((out / n).is_file() for n in OUTPUT_FILES):
-            raise AdapterError(f"vv-rocket land refused the case (exit {done.returncode}): {done.stderr.strip()[-400:]}")
+            raise AdapterError(f"land refused the case (exit {done.returncode}): {done.stderr.strip()[-400:]}")
+
+    def _land_budgeted(self, req: dict, case: Path, out: Path) -> subprocess.CompletedProcess:
+        """Research use: reserve one run of the campaign, then `vv-exec land` verifies and spends it."""
+        if self.exec_binary is None or not self.exec_binary.is_file():
+            raise AdapterError("vv-exec binary not found; build it with "
+                               "cargo build --release --manifest-path exec/Cargo.toml")
+        seed = req["seed"]
+
+        def spawn(item: dict, reservation: run_budget.Reservation) -> subprocess.CompletedProcess:
+            # The working directory is pinned: `vv-exec` finds the ledger from it, never from the environment.
+            return subprocess.run([str(self.exec_binary), "land", str(case), "--seed", str(item["seed"]),
+                                   "--output", str(out), "--budget-reservation", reservation.id],
+                                  capture_output=True, text=True, timeout=RUN_TIMEOUT_SECONDS, encoding="utf-8",
+                                  cwd=ROOT)
+
+        try:
+            outcome = run_budget.run_budgeted(self.research, [{"seed": seed}], spawn, f"landing {req['policy']}",
+                                              command="land", plan_sha256=land_plan_sha256(case.read_bytes(), seed))[0]
+        except run_budget.BudgetError as error:
+            raise AdapterError(f"run budget refused the landing: {error}") from error
+        if outcome.error is not None:
+            raise AdapterError(f"vv-exec land failed: {outcome.error}") from outcome.error
+        return outcome.result
 
     def verify(self, run_dir: Path) -> dict[str, Any]:
         """Typed view of a stored run: replay by this build plus integrity and identity checks."""

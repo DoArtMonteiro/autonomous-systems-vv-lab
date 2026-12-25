@@ -14,6 +14,7 @@ impl XorShift64Star {
     }
 
     pub fn next_u64(&mut self) -> u64 {
+        crate::stream_guard::check_xorshift().expect("XorShift64*");
         let mut value = self.state;
         value ^= value >> 12;
         value ^= value << 25;

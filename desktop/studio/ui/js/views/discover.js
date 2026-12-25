@@ -5,12 +5,18 @@
 import uPlot from '../../vendor/uplot/uPlot.esm.js';
 import { h, s, clear, num, shortHash } from '../dom.js';
 import { invoke } from '../api.js';
+import { offWhenSuspended, suspendedNote } from '../runs.js';
 import { toast, errorText } from '../ui.js';
 import { cssVar, axisStyle } from '../charts.js';
+import {
+  isWithdrawn, statusRows, axes, chartPlan, artifactRef, artifactHash, parseRef, reproduceCommands, artifactStatus, WITHDRAWN_LABEL,
+} from '../investigation-status.js';
 
 const api = {
   claims: () => invoke('list_claims'),
   packages: () => invoke('list_investigations'),
+  evidence: () => invoke('list_evidence'),
+  openEvidence: (name) => invoke('evidence_package', { name }),
   open: (name) => invoke('investigation', { name }),
   run: (file) => invoke('investigate', { file }),
   verify: (name) => invoke('verify_investigation', { name }),
@@ -22,6 +28,8 @@ const st = {
   root: null,
   claims: [],
   packages: [],
+  evidence: [],
+  source: 'library',
   claimFile: null,
   pkgName: null,
   data: null,
@@ -73,7 +81,7 @@ function chip(code, extra) {
 }
 
 function glyph(tone) {
-  const g = { ok: '✓', bad: '✕', warn: '◐', neutral: '○' }[tone] || '○';
+  const g = { ok: '✓', bad: '✕', warn: '◐', neutral: '○', held: '◇' }[tone] || '○';
   return h('span', { class: 'dl-glyph', 'aria-hidden': 'true' }, g);
 }
 
@@ -99,17 +107,25 @@ export function initDiscover(root) {
 
 export async function showDiscover(opts) {
   try {
-    const [claims, packages] = await Promise.all([api.claims(), api.packages()]);
+    const [claims, packages, evidence] = await Promise.all([api.claims(), api.packages(), api.evidence().catch(() => [])]);
     st.claims = claims;
     st.packages = packages;
+    st.evidence = evidence;
   } catch (e) {
     st.claims = [];
     st.packages = [];
+    st.evidence = [];
     toast(errorText(e), 'error');
   }
   const wanted = opts && opts.claimId && st.claims.find((c) => c.claim && c.claim.id === opts.claimId);
   if (wanted && !st.running) { st.claimFile = wanted.file; st.pkgName = null; st.data = null; }
   if (!st.claimFile && st.claims.length) st.claimFile = st.claims[0].file;
+  // An artifact reference opens the package it names, on that artifact.
+  const target = opts && opts.artifactRef ? parseRef(opts.artifactRef) : null;
+  if (target && !st.running) {
+    const hit = st.evidence.find((x) => artifactRef(x.status, target.artifact) === opts.artifactRef);
+    if (hit) { await openPackage(hit.name, 'evidence', target.artifact); return; }
+  }
   render();
 }
 
@@ -133,12 +149,12 @@ function stamp(name) {
   return m ? `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]} UTC` : name;
 }
 
-function failedCheck(p) {
-  return Boolean(p.verification && !p.verification.stale && !p.verification.report.pass);
-}
-
+/**
+ * The verdict a package states. A failed check does not turn it into "withdrawn": only the
+ * engine's status can withdraw a package (`standing.state`), and a list entry has none.
+ */
 export function verdictOf(p) {
-  return failedCheck(p) ? 'withdrawn' : p.verdict && p.verdict.claim;
+  return p.verdict && p.verdict.claim;
 }
 
 /**
@@ -171,7 +187,7 @@ function rail() {
     }));
   const pk = h('ul', { class: 'dl-list', 'aria-label': 'Investigations' },
     st.packages.length ? st.packages.map((p) => {
-      const sel = st.pkgName === p.name;
+      const sel = st.source === 'library' && st.pkgName === p.name;
       const vr = p.verification && !p.verification.stale ? p.verification.report : null;
       const stale = p.verification && p.verification.stale;
       return h('li', null, h('button', {
@@ -180,12 +196,29 @@ function rail() {
       },
       h('span', { class: 'dl-item-title' }, p.title),
       h('span', { class: 'dl-item-sub mono' }, stamp(p.name)),
-      h('span', { class: 'dl-item-chips' }, chip(verdictOf(p)),
-        vr ? h('span', { class: `dl-chip ${vr.pass ? 'ok' : 'bad'}` }, glyph(vr.pass ? 'ok' : 'bad'), vr.pass ? 'Recomputed' : 'Failed check')
-          : h('span', { class: `dl-chip ${stale ? 'warn' : 'neutral'}` }, glyph(stale ? 'warn' : 'neutral'), stale ? 'Changed since recomputed' : 'Not recomputed'))));
+      h('span', { class: 'dl-item-chips' }, isWithdrawn(p.status) ? h('span', { class: 'dl-chip bad' }, glyph('bad'), WITHDRAWN_LABEL) : chip(verdictOf(p)),
+        // Evidence integrity is not the verdict on the claim: a recomputation that passed is neutral, never the green of an approval.
+        vr ? h('span', { class: `dl-chip ${vr.pass ? 'held' : 'bad'}`, title: 'Whether the stored evidence was recomputed and agrees. It says nothing about whether the claim holds.' }, glyph(vr.pass ? 'held' : 'bad'), vr.pass ? 'Evidence integrity: recomputed' : 'Evidence integrity: a check failed')
+          : h('span', { class: `dl-chip ${stale ? 'warn' : 'neutral'}` }, glyph(stale ? 'warn' : 'neutral'), stale ? 'Evidence integrity: changed since recomputed' : 'Evidence integrity: not recomputed'))));
     }) : h('li', { class: 'empty small' }, 'No investigation yet. Choose a claim and challenge it.'));
+  const ev = h('ul', { class: 'dl-list', 'aria-label': 'Recorded evidence' },
+    st.evidence.length ? st.evidence.map((x) => {
+      const sel = st.source === 'evidence' && st.pkgName === x.name;
+      const ax = x.status ? axes(x.status) : [];
+      return h('li', null, h('button', {
+        type: 'button', class: ['dl-item', sel && 'sel'], 'aria-current': sel ? 'true' : null,
+        onclick: () => openPackage(x.name, 'evidence'),
+      },
+      h('span', { class: 'dl-item-title' }, x.title || x.name),
+      h('span', { class: 'dl-item-sub mono' }, x.status ? x.status.package.id.replace(/(sha256:.{8}).*/, '$1') : x.name),
+      x.error ? h('span', { class: 'error-text small' }, x.error)
+        : h('span', { class: 'dl-item-chips' },
+          isWithdrawn(x.status) ? h('span', { class: 'dl-chip bad' }, glyph('bad'), WITHDRAWN_LABEL) : null,
+          ax.filter((a) => a.key !== 'standing').slice(0, 2).map((a) => h('span', { class: `dl-chip ${a.tone}` }, glyph(a.tone), a.label)))));
+    }) : h('li', { class: 'empty small' }, 'No recorded evidence is installed.'));
   return h('aside', { class: 'dl-rail' },
     h('h2', { class: 'dl-rail-h' }, 'Claims'), claims,
+    h('h2', { class: 'dl-rail-h' }, 'Recorded evidence'), ev,
     h('h2', { class: 'dl-rail-h' }, 'Investigations'), pk);
 }
 
@@ -209,7 +242,7 @@ function renderClaim() {
   const m = main();
   const entry = selectedClaim();
   if (!entry) {
-    m.append(h('div', { class: 'dl-empty' }, h('h1', null, 'Discovery Lab'), h('p', null, 'No claim is installed. Claims live in the discovery folder next to the engine.')));
+    m.append(h('div', { class: 'dl-empty' }, h('h1', null, 'Investigate'), h('p', null, 'No claim is installed. Claims live in the discovery folder next to the engine.')));
     return;
   }
   if (!entry.claim) {
@@ -221,7 +254,6 @@ function renderClaim() {
   const runs = (c.planned_probes || 0) + b.challenge * (1 + c.mitigations.length) + b.minimise;
   m.append(
     h('header', { class: 'dl-head' },
-      h('p', { class: 'dl-kicker' }, 'Claim under test'),
       h('h1', null, c.title),
       h('p', { class: 'dl-statement' }, c.statement),
       h('div', { class: 'dl-chips' },
@@ -230,8 +262,9 @@ function renderClaim() {
         h('span', { class: 'dl-chip neutral' }, c.tolerance ? `tolerance ${num(c.tolerance * 100, 3)} % of runs` : 'no violation tolerated'),
         h('span', { class: 'dl-chip warn' }, glyph('warn'), c.evidence_grade === 'exploratory' ? 'Exploratory grade' : c.evidence_grade)),
       h('div', { class: 'dl-actions' },
-        h('button', { type: 'button', class: 'btn btn-primary dl-cta', onclick: () => challenge(entry) }, 'Challenge this claim'),
+        offWhenSuspended(h('button', { type: 'button', class: 'btn btn-primary dl-cta', onclick: () => challenge(entry) }, 'Challenge this claim')),
         h('span', { class: 'dim small' }, `At most ${runs.toLocaleString('en')} simulations, as planned by the engine from the budget, on development seeds. Each one is logged and recomputable.`)),
+      suspendedNote('Recorded evidence and earlier investigations are in the list on the left.'),
       h('ol', { class: 'dl-howto', 'aria-label': 'What a challenge does' },
         h('li', null, h('b', null, 'Search'), 'The engine tries conditions inside the declared envelope, looking for runs where the claim stops holding.'),
         h('li', null, h('b', null, 'Reproduce'), 'A counterexample counts only if it fails again on fresh seeds the search never saw.'),
@@ -335,15 +368,19 @@ async function refreshPackages() {
   try { st.packages = await api.packages(); } catch (e) { toast(errorText(e), 'error'); }
 }
 
-async function openPackage(name) {
+async function openPackage(name, source = 'library', artifact = null) {
   try {
-    st.data = await api.open(name);
+    st.data = source === 'evidence' ? await api.openEvidence(name) : await api.open(name);
     st.pkgName = name;
+    st.source = source;
     const arts = Object.keys(st.data.package.artifacts || {});
-    st.primary = arts.includes('counterexample') ? 'counterexample' : arts[0];
-    st.compare = arts.includes('twin') ? 'twin' : null;
+    st.primary = artifact && arts.includes(artifact) ? artifact : arts.includes('counterexample') ? 'counterexample' : arts[0];
+    st.compare = arts.includes('registered') && st.primary !== 'registered' ? 'registered' : arts.includes('twin') ? 'twin' : null;
     st.envelopeSet = 'none';
     render();
+    if (artifact === st.primary) {
+      document.getElementById(artifact === 'counterexample' ? 'dl-s1' : 'dl-s2').scrollIntoView({ block: 'start' });
+    }
   } catch (e) {
     toast(errorText(e), 'error');
   }
@@ -395,64 +432,74 @@ function worst(list) {
   return tones.includes('bad') ? 'bad' : tones.includes('warn') ? 'warn' : tones.every((t) => t === 'ok') ? 'ok' : 'neutral';
 }
 
-function acceptance(p, vr) {
+/** The first screen: the statement, three rows of claims about the evidence, and its status. */
+function firstScreen(status) {
+  if (!status) return h('p', { class: 'dl-withdrawn', role: 'alert' }, 'The engine reported no status for this package.');
+  const chips = axes(status);
+  const rows = statusRows(status);
+  return h('div', { class: 'dl-first' },
+    isWithdrawn(status) ? h('p', { class: 'dl-withdrawn', role: 'alert' }, status.standing.text) : null,
+    h('ul', { class: 'dl-axes', 'aria-label': 'Status of the evidence' }, chips.map((a) => h('li', { class: `dl-axis ${a.tone}`, 'data-axis': a.key },
+      h('span', { class: `dl-chip ${a.tone}` }, glyph(a.tone), a.label),
+      h('span', { class: 'dl-axis-name small dim' }, a.axis),
+      h('span', { class: 'dl-axis-text' }, a.text)))),
+    h('div', { class: 'dl-rows3' }, rows.map((r) => h('section', { class: `dl-row3 ${r.key}`, 'aria-labelledby': `dl-row-${r.key}` },
+      h('h2', { class: 'dl-row3-h', id: `dl-row-${r.key}` }, r.label),
+      r.items.length ? h('ul', { class: 'dl-row3-list' }, r.items.map((i) => h('li', { 'data-id': i.id }, i.text))) : h('p', { class: 'dim small' }, 'Nothing.')))));
+}
+
+/** Verdicts the package states, shown as stated; withdrawn only when the engine says so. */
+function acceptance(p, d) {
   const f = p.findings;
+  const status = d.status;
+  const withdrawn = isWithdrawn(status);
   const mech = f.verdict.mechanism;
   const mit = f.verdict.mitigations;
   const tile = (label, body, tone) => h('div', { class: `dl-tile ${tone}` }, h('span', { class: 'dl-tile-k' }, label), body);
-  // A stored report counts only while it is bound to the package bytes it checked.
-  const verified = vr && !vr.stale ? vr.report.pass : null;
-  // Evidence that failed recomputation supports nothing: its verdicts are withdrawn, not shown.
-  const withdrawn = verified === false;
-  const stated = verified === null ? h('span', { class: 'small dim' }, 'As stated by the package; not yet recomputed.') : null;
-  const gone = (what) => h('div', null, h('b', null, 'Withdrawn'), h('span', { class: 'small dim' }, `The evidence failed recomputation, so the ${what} it states is not shown as a result.`));
+  const gone = (what) => h('div', null, h('b', null, WITHDRAWN_LABEL), h('span', { class: 'small dim' }, `The evidence is withdrawn, so the ${what} it states is not shown as a result.`));
+  const stated = h('span', { class: 'small dim' }, 'As stated by the package; see the status above for what was checked.');
+  const rec = status ? status.recomputation : null;
+  const canRecompute = d.source === 'library';
   return h('div', { class: 'dl-tiles', role: 'group', 'aria-label': 'Separate verdicts' },
-    tile('Evidence integrity', verified === null
-      ? h('div', null, h('b', null, vr && vr.stale ? 'Changed since it was recomputed' : 'Not recomputed yet'), h('button', { type: 'button', class: 'btn btn-small', onclick: verify }, 'Recompute now'))
-      : h('div', null, h('b', null, verified ? 'Recomputed, every check passed' : 'A check failed'), h('span', { class: 'small dim' }, `${vr.report.probes_recomputed.toLocaleString('en')} probes rerun · ${vr.verified_at_utc}`)),
-    verified === null ? (vr && vr.stale ? 'warn' : 'neutral') : verified ? 'ok' : 'bad'),
+    tile('Evidence integrity', h('div', null, h('b', null, status ? status.integrity.text : 'No status'),
+      canRecompute && rec && rec.state !== 'recomputed_by_this_build' ? h('button', { type: 'button', class: 'btn btn-small', onclick: verify }, 'Recompute now') : null),
+    status ? axes(status)[0].tone : 'neutral'),
     tile('Claim', withdrawn ? gone('verdict') : h('div', null, h('b', null, word(f.verdict.claim)[0]), h('span', { class: 'small dim' }, word(f.verdict.claim)[2]), stated), withdrawn ? 'bad' : word(f.verdict.claim)[1]),
     tile('Mechanism', withdrawn ? gone('mechanism') : h('div', null, mech.length ? mech.map(([id, s2]) => h('div', { class: 'dl-tile-line' }, h('span', { class: 'mono small' }, id), chip(s2))) : h('b', null, 'No hypothesis declared')), withdrawn ? 'bad' : worst(mech)),
     tile('Mitigation', withdrawn ? gone('mitigation result') : h('div', null, mit.length ? mit.map(([id, s2]) => h('div', { class: 'dl-tile-line' }, h('span', { class: 'mono small' }, id), chip(s2))) : h('b', null, 'No mitigation declared')), withdrawn ? 'bad' : worst(mit)),
     tile('Evidence grade', h('div', null, h('b', null, f.verdict.evidence_grade === 'exploratory' ? 'Exploratory' : 'Confirmatory'), h('span', { class: 'small dim' }, 'Simulation, development seeds. Not a confirmation, not a certification.')), 'neutral'));
 }
 
-function bodyWithdrawn(d) {
-  const vr = d.verification;
-  return Boolean(vr && !vr.stale && !vr.report.pass);
-}
-
 function renderPackage() {
   const m = main();
   const d = st.data;
   const p = d.package;
-  const f = p.findings;
+  const withdrawn = isWithdrawn(d.status);
   m.append(
     h('header', { class: 'dl-head' },
       h('div', { class: 'dl-headrow' },
         h('div', null,
-          h('p', { class: 'dl-kicker' }, `Investigation · ${p.domain} · ${p.engine}${bodyWithdrawn(d) ? ' · withdrawn' : ''}`),
-          h('h1', null, p.title)),
+          h('h1', null, p.title),
+          h('p', { class: 'dl-by' }, `Investigation of ${p.domain}, engine ${p.engine}${withdrawn ? ', withdrawn' : ''}`)),
         h('div', { class: 'dl-actions' },
-          h('button', { type: 'button', class: 'btn', onclick: verify }, 'Recompute from scratch'),
-          h('button', { type: 'button', class: 'btn', onclick: () => api.reveal(st.pkgName).catch((e) => toast(errorText(e), 'error')) }, 'Show package folder'))),
+          d.source === 'library' ? offWhenSuspended(h('button', { type: 'button', class: 'btn', onclick: verify }, 'Recompute from scratch')) : null,
+          d.source === 'library' ? h('button', { type: 'button', class: 'btn', onclick: () => api.reveal(st.pkgName).catch((e) => toast(errorText(e), 'error')) }, 'Show package folder') : null)),
       h('p', { class: 'dl-statement' }, p.statement),
-      bodyWithdrawn(d)
-        ? h('p', { class: 'dl-withdrawn', role: 'alert' }, 'This package states a result, but its recomputation failed. Nothing below is evidence; it is shown only so the failed checks can be inspected in section 7.')
-        : h('p', { class: 'dl-summary' }, summarySentence(p))),
-    acceptance(p, d.verification),
+      firstScreen(d.status)),
+    acceptance(p, d),
     h('nav', { class: 'dl-story', 'aria-label': 'Investigation steps' },
-      ['Challenge', 'Counterexample', 'Envelope', 'Cause', 'Mitigation', 'Limits', 'Evidence'].map((t, i) =>
+      ['Claim', 'Counterexample', 'Recorded behaviour', 'Cause', 'Mitigation', 'Limits', 'Reproduce'].map((t, i) =>
         h('a', { href: `#dl-s${i}`, class: 'dl-story-step', onclick: (e) => { e.preventDefault(); document.getElementById(`dl-s${i}`).scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'start' }); } }, h('span', { class: 'dl-story-n' }, String(i + 1)), t))),
     secChallenge(p),
-    secCounterexample(p),
-    secEnvelope(p),
+    secCounterexample(p, d),
+    secRecorded(p, d),
     secCause(p),
     secMitigation(p),
     secLimits(p),
-    secEvidence(p, d),
+    secReproduce(p, d),
   );
   drawTimeline();
+  drawChannels();
 }
 
 function reducedMotion() {
@@ -470,8 +517,9 @@ function sec(i, title, lead, ...body) {
 function secChallenge(p) {
   const c = p.findings.challenge;
   const cx = p.findings.counterexample;
-  return sec(0, 'Challenge',
+  return sec(0, 'Claim and search',
     `A ${c.strategy} search drew ${c.evaluations} points from the envelope on discovery seeds. ${c.property_violations} of them violated ${p.property}${c.first_property_violation ? `, the first at evaluation ${c.first_property_violation}` : ''}.`,
+    isWithdrawn(st.data && st.data.status) ? null : h('p', { class: 'dl-summary' }, `As stated by the package: ${summarySentence(p)}`),
     h('div', { class: 'dl-two' },
       scatter(p, c, cx),
       h('div', null,
@@ -517,50 +565,111 @@ function scatter(p, c, cx) {
 
 // 2. Counterexample and timeline --------------------------------------------------------
 
-function secCounterexample(p) {
-  const cx = p.findings.counterexample;
-  if (!cx) return sec(1, 'Counterexample', 'None found within the budget.');
-  const names = p.assumptions;
-  const arts = p.artifacts;
-  const pick = (key, which) => h('div', { class: 'dl-seg', role: 'radiogroup', 'aria-label': which === 'primary' ? 'Run shown' : 'Run compared' },
+function artifactPicker(which, arts) {
+  return h('div', { class: 'dl-seg', role: 'radiogroup', 'aria-label': which === 'primary' ? 'Run shown' : 'Run compared' },
     (which === 'compare' ? [null] : []).concat(Object.keys(arts)).map((k) => h('button', {
       type: 'button', role: 'radio', 'aria-checked': String(st[which] === k), class: ['dl-seg-b', st[which] === k && 'on'],
-      onclick: () => { st[which] = k; renderPackage(); },
+      onclick: () => { st[which] = k; renderPackage(); document.getElementById('dl-s2').scrollIntoView({ block: 'start' }); },
     }, k === null ? 'none' : k)));
+}
+
+/** A value with its unit, from the assumptions of the package. */
+function assumptionValue(p, i, v) {
+  return valueText(v, p.assumptions[i].unit);
+}
+
+function secCounterexample(p, d) {
+  const cx = p.findings.counterexample;
+  if (!cx) return sec(1, 'Counterexample', 'None found within the budget.');
+  const a = p.assumptions;
+  const ref = artifactRef(d.status, 'counterexample');
+  const reg = cx.registered.values;
+  const found = cx.found.values;
+  const min = cx.minimised.values;
+  // What the minimisation did, said from the numbers and never from a name: a moved assumption
+  // reads "from X to Y", an unmoved one "kept at X".
+  const moved = a.map((x, i) => (min[i] === reg[i]
+    ? `${x.name} stayed at its registered ${assumptionValue(p, i, reg[i])}`
+    : `${x.name} moved from its registered ${assumptionValue(p, i, reg[i])} to ${assumptionValue(p, i, min[i])}`));
   return sec(1, 'Counterexample',
-    'Minimisation moved each assumption back towards its registered value while the failure class and the seed stayed the same. The result was rerun on fresh evaluation seeds and written again by the canonical simulator writer.',
+    'The search found one failing point; minimisation then moved each assumption back towards its registered value while the failure class and the seed stayed the same. The package states that the result was rerun on fresh evaluation seeds and written again by the canonical simulator writer; whether those files are here is in the status above.',
+    h('table', { class: 'dl-table dl-values' },
+      h('thead', null, h('tr', null, h('th', null, 'Assumption'), h('th', null, 'Registered'), h('th', null, 'Found by the search'), h('th', null, 'Minimised counterexample'))),
+      h('tbody', null, a.map((x, i) => h('tr', null,
+        h('th', { scope: 'row' }, x.name),
+        h('td', { class: 'mono' }, assumptionValue(p, i, reg[i])),
+        h('td', { class: 'mono' }, assumptionValue(p, i, found[i])),
+        h('td', { class: 'mono' }, h('b', null, assumptionValue(p, i, min[i]))))))),
+    h('p', { class: 'dl-prose' }, `${moved.join('; ')}.`),
     h('div', { class: 'dl-facts' },
-      fact('Minimised point', cx.minimised.values.map((v, i) => `${names[i].name} ${valueText(v, names[i].unit)}`).join(' · ')),
       fact('Found at', `evaluation ${cx.found_at}, seed ${cx.seed}`),
       fact('Failure class', cx.class.replace(/\+/g, ' + ')),
-      fact('Replication', `${frac(cx.replication.violated, cx.replication.n)} fresh seeds`, `95 % interval ${num(cx.replication.ci95[0] * 100, 3)} to ${num(cx.replication.ci95[1] * 100, 3)} %`),
-      fact('Byte reproduction', cx.byte_reproduced ? 'search log, rerun and canonical writer agree' : 'not reproduced', shortHash(cx.trace_sha256, 16), cx.byte_reproduced ? 'ok' : 'bad')),
-    h('div', { class: 'dl-tl-head' },
-      h('div', null, h('span', { class: 'dim small' }, 'Show '), pick('primary', 'primary')),
-      h('div', null, h('span', { class: 'dim small' }, 'against '), pick('compare', 'compare'))),
+      fact('Replication, as stated', `${frac(cx.replication.violated, cx.replication.n)} fresh seeds`, `95 % interval ${num(cx.replication.ci95[0] * 100, 3)} to ${num(cx.replication.ci95[1] * 100, 3)} %`),
+      fact('Byte reproduction, as stated', cx.byte_reproduced ? 'search log, rerun and canonical writer agreed' : 'not reproduced', shortHash(cx.trace_sha256, 16), cx.byte_reproduced ? 'ok' : 'bad')),
+    ref ? h('p', { class: 'small' }, 'Artifact reference ',
+      h('code', { class: 'mono dl-ref', id: 'dl-ref' }, ref), ' ',
+      h('a', { class: 'btn btn-small', href: artifactHash(ref), onclick: () => { try { navigator.clipboard.writeText(`${location.origin}${location.pathname}${artifactHash(ref)}`); toast('Link copied.', 'info'); } catch { /* not available */ } } }, 'Copy link')) : null);
+}
+
+/** The recorded behaviour: real traces only. Without a trace: facts, expected hashes, an empty frame. */
+function secRecorded(p, d) {
+  const status = d.status;
+  const arts = p.artifacts;
+  const sig = (d.signals || {})[st.primary];
+  const plan = chartPlan(status, st.primary, sig, (d.derived || {})[st.primary]);
+  st.plan = plan;
+  const art = artifactStatus(status, st.primary);
+  const head = h('div', { class: 'dl-tl-head' },
+    h('div', null, h('span', { class: 'dim small' }, 'Show '), artifactPicker('primary', arts)),
+    h('div', null, h('span', { class: 'dim small' }, 'against '), artifactPicker('compare', arts)));
+  const lead = 'What the vehicle did, as recorded by the simulator: the true state, what the controller believed and what the sensors reported are drawn apart. Only traces that exist are drawn.';
+  if (plan.mode === 'none') {
+    const cx = p.findings.counterexample;
+    return sec(2, 'Recorded behaviour', lead, head,
+      h('div', { class: 'dl-noframe', 'data-series': '0', role: 'img', 'aria-label': plan.message },
+        h('div', { class: 'dl-noframe-box' }, h('b', null, plan.message), h('span', { class: 'small dim' }, 'No curve is drawn: a curve would have to come from a trace, and none is here.'))),
+      h('p', { class: 'dl-prose' }, 'What is stated, and what a trace must hash to:'),
+      h('table', { class: 'dl-table' },
+        h('thead', null, h('tr', null, h('th', null, 'File of ' + st.primary), h('th', null, 'Expected sha256 (manifest)'), h('th', null, 'In this package'))),
+        h('tbody', null, (art ? art.files : []).map((f) => h('tr', null,
+          h('th', { scope: 'row', class: 'mono' }, f.file), h('td', { class: 'mono small' }, shortHash(f.expected_sha256, 24)),
+          h('td', null, f.present ? (f.matches ? 'present, matches' : 'present, differs') : 'absent'))))),
+      cx && st.primary === 'counterexample' ? h('p', { class: 'small dim' }, `The package states the failure class ${cx.class.replace(/\+/g, ' + ')} at seed ${cx.seed}.`) : null,
+      h('div', { class: 'dl-events', id: 'dl-events' }));
+  }
+  const reco = plan.mode === 'reconstructed';
+  return sec(2, 'Recorded behaviour', lead, head,
+    reco ? h('div', { class: 'dl-badge-row' },
+      h('span', { class: `dl-chip ${plan.badge && st.primary && (artifactStatus(status, st.primary).reconstruction.state === 'identical') ? 'ok' : 'warn'}`, id: 'dl-badge' }, glyph('warn'), plan.badge),
+      h('span', { class: 'small dim' }, ' Reconstructed, not the original files; not an independent confirmation.'),
+      h('ul', { class: 'dl-filematch small' }, plan.files.map((f) => h('li', { class: f.match ? 'ok' : 'bad' }, glyph(f.match ? 'ok' : 'bad'), h('span', { class: 'mono' }, f.file), ` ${f.rule}`, f.match ? ' matches' : ' differs'))))
+      : h('p', { class: 'small' }, h('span', { class: 'dl-chip ok' }, glyph('ok'), 'Recorded in this package')),
     h('p', { class: 'small dim', id: 'dl-tl-desc' }, describeArtifacts(p)),
-    h('p', { class: 'dl-tl-key small' },
-      h('span', { class: 'dl-swatch truth' }), 'true state  ',
-      h('span', { class: 'dl-swatch belief' }), 'what the controller believed  ',
-      h('span', { class: 'dl-swatch obs' }), 'what a sensor reported  ',
-      h('span', { class: 'dl-swatch err' }), 'belief error  ',
-      h('span', { class: 'dl-swatch flag' }), 'monitor flag (0 or 1)  ',
-      'Dashed: the compared run. Vertical lines: fault start (pink), violation (red).'),
-    h('div', { class: 'dl-tl', id: 'dl-tl' }),
+    h('h3', null, 'Channels the claim\'s trace checks name'),
+    h('div', { class: 'dl-channels', id: 'dl-ch' }),
+    h('details', { class: 'dl-allseries' }, h('summary', null, 'All recorded series'),
+      h('p', { class: 'dl-tl-key small' },
+        h('span', { class: 'dl-swatch truth' }), 'true state  ',
+        h('span', { class: 'dl-swatch belief' }), 'what the controller believed  ',
+        h('span', { class: 'dl-swatch obs' }), 'what a sensor reported  ',
+        h('span', { class: 'dl-swatch err' }), 'belief error  ',
+        h('span', { class: 'dl-swatch flag' }), 'monitor flag (0 or 1)  ',
+        'Dashed: the compared run. Vertical lines: fault start (pink), violation (red).'),
+      h('div', { class: 'dl-tl', id: 'dl-tl' })),
     h('div', { class: 'dl-events', id: 'dl-events' }));
 }
 
 function describeArtifacts(p) {
   const a = p.artifacts[st.primary];
   const b = st.compare ? p.artifacts[st.compare] : null;
-  return `Solid: ${st.primary}, ${a ? a.description : ''}${b ? ` Dashed: ${st.compare}, ${b.description}` : ''} True state, believed state and sensor reports are drawn apart; flags are 0 or 1.`;
+  return `Solid: ${st.primary}, ${a ? a.description : ''}${b ? ` Dashed: ${st.compare}, ${b.description}` : ''}`;
 }
 
 function fact(k, v, sub, tone) {
   return h('div', { class: ['dl-fact', tone] }, h('span', { class: 'dl-fact-k' }, k), h('b', null, v), sub ? h('span', { class: 'small dim mono' }, sub) : null);
 }
 
-const ROLE_VAR = { truth: '--truth', belief: '--est', observation: '--obs', error: '--fail', flag: '--fault', command: '--accent' };
+const ROLE_VAR = { truth: '--truth', belief: '--est', observation: '--obs', error: '--fail', flag: '--fault', command: '--detect' };
 
 function drawTimeline() {
   const host = document.getElementById('dl-tl');
@@ -638,24 +747,7 @@ function drawEvents(u, events) {
   ctx.restore();
 }
 
-// 3. Envelope -----------------------------------------------------------------------------
-
-function secEnvelope(p) {
-  const e = p.findings.envelope;
-  if (!e) return sec(2, 'Envelope', 'No envelope map: there was no counterexample to map around.');
-  const sets = ['none', ...p.findings.mitigations.map((m) => m.id)];
-  const seg = h('div', { class: 'dl-seg', role: 'radiogroup', 'aria-label': 'System shown' }, sets.map((k) => h('button', {
-    type: 'button', role: 'radio', 'aria-checked': String(st.envelopeSet === k), class: ['dl-seg-b', st.envelopeSet === k && 'on'],
-    onclick: () => { st.envelopeSet = k; renderPackage(); document.getElementById('dl-s2').scrollIntoView({ block: 'start' }); },
-  }, k === 'none' ? 'as registered' : `with ${k}`)));
-  return sec(2, 'Envelope',
-    `Each cell is ${e.seeds} evaluation seeds at one point of the grid${e.fixed.length ? `, with ${e.fixed.map(([n, v]) => `${n} ${num(v, 4)}`).join(', ')}` : ''}. ${e.clean_cells[0]} of ${e.clean_cells[1]} cells show no violation. The claim can only hold on that region, at this resolution.`,
-    seg,
-    heatmap(p, e),
-    h('p', { class: 'small dim' }, st.envelopeSet === 'none'
-      ? 'Shade and number: runs per cell that violate the property. The ring is the registered point; the star the minimised counterexample, drawn at its true position between grid values.'
-      : 'With a mitigation, colour shows change against the unmitigated system on the same seeds: fixed, broken, still violated or unchanged.'));
-}
+// Envelope map (shown under Limits) --------------------------------------------------------
 
 function heatmap(p, e) {
   const n = e.cells.length;
@@ -803,27 +895,120 @@ function pairRow(label, pr, fam) {
     h('td', { class: 'small' }, nv.length ? nv.map(([k, v]) => h('div', { class: 'mono' }, `${k} × ${v}`)) : h('span', { class: 'dim' }, 'none')));
 }
 
-// 6. Limits -------------------------------------------------------------------------------
+/** The channels the claim's trace checks name, primary against the compared run. Real series only. */
+function drawChannels() {
+  const host = document.getElementById('dl-ch');
+  const plan = st.plan;
+  if (!host || !plan || plan.mode === 'none' || !st.data) return;
+  const d = st.data;
+  const cmp = st.compare && st.compare !== st.primary
+    ? chartPlan(d.status, st.compare, (d.signals || {})[st.compare], (d.derived || {})[st.compare])
+    : null;
+  const events = ((d.signals || {})[st.primary] || {}).events || [];
+  const width = Math.max(320, host.clientWidth || 900);
+  const sync = uPlot.sync(`dl-ch-${st.pkgName}`);
+  if (!plan.series.length) {
+    host.append(h('p', { class: 'dim small' }, 'The recorded trace does not carry the channels these checks name.'));
+    return;
+  }
+  for (const ch of plan.series) {
+    const a = ch.series;
+    const other = cmp && cmp.mode !== 'none' ? cmp.series.find((x) => x.id === ch.id) : null;
+    const b = other ? other.series : null;
+    const t = a.t;
+    const align = (src) => t.map((tt) => {
+      let lo = 0, hi = src.t.length - 1;
+      if (hi < 0 || tt < src.t[0]) return null;
+      while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (src.t[mid] <= tt) lo = mid; else hi = mid - 1; }
+      return tt - src.t[lo] > 0.25 ? null : src.v[lo];
+    });
+    const flag = a.role === 'flag';
+    const color = cssVar(ch.derived ? '--est' : flag ? '--fault' : '--truth');
+    const series = [{}, { label: `${st.primary}${ch.derived ? ' (derived)' : ''}`, stroke: color, width: 1.8, points: { show: false }, paths: flag ? uPlot.paths.stepped({ align: 1 }) : undefined, spanGaps: false }];
+    const data = [t, a.v];
+    if (b) {
+      series.push({ label: `[${st.compare}]`, stroke: color, width: 1.4, dash: [6, 4], alpha: 0.6, points: { show: false }, paths: flag ? uPlot.paths.stepped({ align: 1 }) : undefined, spanGaps: false });
+      data.push(align(b));
+    }
+    const el = h('div', { class: 'dl-chart', 'data-channel': ch.id },
+      h('div', { class: 'dl-chart-h' }, h('b', null, ch.title), ch.derived ? h('span', { class: 'dl-chip neutral' }, 'derived by vv-exec') : null, h('span', { class: 'dim small' }, a.unit || '')));
+    host.append(el);
+    const ax = axisStyle();
+    const threshold = ch.derived && typeof ch.threshold === 'number' ? ch.threshold : null;
+    const u = new uPlot({
+      width, height: flag ? 90 : 160,
+      cursor: { sync: { key: sync.key }, points: { show: false } },
+      legend: { show: true, live: true },
+      scales: { x: { time: false }, y: flag ? { range: [-0.1, 1.1] } : {} },
+      axes: [{ ...ax, label: 't (s)', labelSize: 14, size: 28 }, { ...ax, size: 54 }],
+      series,
+      hooks: { draw: [(uu) => { drawEvents(uu, events); if (threshold !== null) drawThreshold(uu, threshold); }] },
+    }, data, el);
+    st.charts.push(u);
+  }
+}
+
+/** A dashed horizontal line at the claim's own threshold, both signs, labelled. */
+function drawThreshold(u, value) {
+  const { ctx } = u;
+  const { left, width } = u.bbox;
+  ctx.save();
+  ctx.strokeStyle = cssVar('--unsafe');
+  ctx.setLineDash([4, 4]);
+  for (const v of [value, -value]) {
+    const y = u.valToPos(v, 'y', true);
+    ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(left + width, y); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+// 6. Limits (open risks and the envelope) -------------------------------------------------
 
 function secLimits(p) {
   return sec(5, 'Limits and open risks', 'Written by the engine from the findings, not by hand. What the evidence does not show is as much a result as what it shows.',
-    h('ul', { class: 'dl-risks' }, p.findings.verdict.open_risks.map((r) => h('li', null, glyph('warn'), h('span', null, r)))));
+    h('ul', { class: 'dl-risks' }, p.findings.verdict.open_risks.map((r) => h('li', null, glyph('warn'), h('span', null, r)))),
+    h('h3', null, 'Envelope'),
+    envelopeBody(p));
 }
 
-// 7. Evidence -----------------------------------------------------------------------------
+function envelopeBody(p) {
+  const e = p.findings.envelope;
+  if (!e) return h('p', { class: 'dl-prose' }, 'No envelope map: there was no counterexample to map around.');
+  const sets = ['none', ...p.findings.mitigations.map((m) => m.id)];
+  const seg = h('div', { class: 'dl-seg', role: 'radiogroup', 'aria-label': 'System shown' }, sets.map((k) => h('button', {
+    type: 'button', role: 'radio', 'aria-checked': String(st.envelopeSet === k), class: ['dl-seg-b', st.envelopeSet === k && 'on'],
+    onclick: () => { st.envelopeSet = k; renderPackage(); document.getElementById('dl-s5').scrollIntoView({ block: 'start' }); },
+  }, k === 'none' ? 'as registered' : `with ${k}`)));
+  return h('div', null,
+    h('p', { class: 'dl-prose' }, `Each cell is ${e.seeds} evaluation seeds at one point of the grid${e.fixed.length ? `, with ${e.fixed.map(([n, v]) => `${n} ${num(v, 4)}`).join(', ')}` : ''}. ${e.clean_cells[0]} of ${e.clean_cells[1]} cells show no violation, as stated by the package. The claim can only hold on that region, at this resolution.`),
+    seg,
+    heatmap(p, e),
+    h('p', { class: 'small dim' }, st.envelopeSet === 'none'
+      ? 'Shade and number: runs per cell that violate the property. The ring is the registered point; the star the minimised counterexample, drawn at its true position between grid values.'
+      : 'With a mitigation, colour shows change against the unmitigated system on the same seeds: fixed, broken, still violated or unchanged.'));
+}
 
-function secEvidence(p, d) {
+// 7. Reproduce ----------------------------------------------------------------------------
+
+function secReproduce(p, d) {
   const vr = d.verification;
-  return sec(6, 'Evidence', 'Every number above is in investigation.json. Anyone can recompute it with the engine; Studio runs the same command.',
+  const status = d.status;
+  const cmds = reproduceCommands(status, d.dir || st.pkgName);
+  const rec = status ? status.recomputation : null;
+  return sec(6, 'Reproduce', 'Every number above is in investigation.json. Nothing below is run by Studio: these are the commands, and the status each is expected to give on this package.',
     h('table', { class: 'dl-table' }, h('tbody', null,
-      row('Package', d.name, ''),
+      row('Package', status ? status.package.id : d.name, 'claim, then sha256 of manifest.json'),
       row('Claim file', shortHash(p.claim_sha256, 20), 'sha256'),
       row('Base case', shortHash(p.base_case_sha256, 20), 'sha256'),
-      row('Model source', shortHash(p.source_sha256, 20), 'sha256 of the simulator sources'),
+      row('Model source recorded', shortHash(p.source_sha256, 20), 'sha256 of the simulator sources the package was written from'),
+      row('Model source of this build', status ? shortHash(status.source.current, 20) : 'n/a', status && status.source.same ? 'the same' : 'different from the recorded one'),
       row('Probes', `${p.probes.toLocaleString('en')} · ${shortHash(p.probes_sha256, 20)}`, 'every simulation of the investigation, hashed line by line'),
       row('Challenge log', shortHash(p.findings.challenge.search_log_sha256, 20), 'sha256 of the challenge search log'),
-      row('Wall time', d.timing ? `${num(d.timing.wall_s, 3)} s on ${d.timing.threads} threads` : 'n/a', 'measured outside the simulation; not evidence'),
-      row('Command', `vv-exec investigate-verify "${d.name}"`, 'recomputes everything; nothing stored is trusted'))),
+      row('Wall time', d.timing ? `${num(d.timing.wall_s, 3)} s on ${d.timing.threads} threads` : 'n/a', 'measured outside the simulation; not evidence'))),
+    h('h3', null, 'Commands'),
+    h('ul', { class: 'dl-cmds' }, cmds.lines.map((c) => h('li', null, h('span', { class: 'small dim' }, c.label), h('code', { class: 'mono dl-cmd' }, c.cmd)))),
+    status ? h('p', { class: 'dl-prose' }, h('b', null, 'Expected status here: '), status.integrity.text, ' ', rec.text) : null,
+    h('p', { class: 'small dim' }, 'A reconstruction labels itself as reconstructed and names the source it was built from; it is not the original and not an independent confirmation.'),
     vr ? h('div', null, h('h3', null, `Recomputation at ${vr.verified_at_utc}`), h('ul', { class: 'dl-checks' }, vr.report.checks.map((c) => h('li', { class: c.pass ? 'ok' : 'bad' }, glyph(c.pass ? 'ok' : 'bad'), h('b', { class: 'mono' }, c.id), h('span', { class: 'small dim' }, c.detail)))))
-      : h('p', { class: 'dim' }, 'Not recomputed yet.'));
+      : null);
 }

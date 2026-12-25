@@ -13,10 +13,7 @@ pub const TOP_K: usize = 4;
 const UNIQUE_RETRIES: usize = 20;
 
 pub fn splitmix64(mut value: u64) -> u64 {
-    value = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    value ^ (value >> 31)
+    autonomous_systems_vv_lab::stream_guard::advance(&mut value).expect("SplitMix64")
 }
 
 pub fn rng_for(campaign_seed: u64) -> XorShift64Star {
@@ -105,6 +102,7 @@ pub fn phase_a_candidates(ctx: &Ctx) -> u32 {
 pub fn run(ctx: &Ctx, refs: &Refs) -> Result<Vec<Candidate>, String> {
     let budget = ctx.params.budget as usize;
     let phase_a_count = phase_a_candidates(ctx) as usize;
+    autonomous_systems_vv_lab::stream_guard::check_xorshift()?;
     let mut rng = rng_for(ctx.params.campaign_seed);
     let mut candidates: Vec<Candidate> = Vec::with_capacity(budget);
     let mut seen = BTreeSet::new();

@@ -103,6 +103,7 @@ pub fn run_args(
 }
 
 pub fn run_m4(a: &RunArgs) -> Result<(), String> {
+    vv_platform::stream_guard::check_xorshift()?;
     let exe = locate()?;
     let path = |name: &str| absolute(&a.inputs.join(name));
     let args = run_args(
@@ -125,6 +126,7 @@ pub fn run_m4(a: &RunArgs) -> Result<(), String> {
 
 /// `vv-lab replay-m4`: the simulator recomputes the stored run and compares every artifact.
 pub fn replay_m4(manifest: &Path) -> Result<String, String> {
+    vv_platform::stream_guard::check_xorshift()?;
     let exe = locate()?;
     let args = vec![OsString::from("replay-m4"), absolute(manifest)?];
     let done = call(&exe, &args, TIMEOUT_S, MAX_STDOUT_BYTES).map_err(|e| e.to_string())?;

@@ -7,6 +7,8 @@ import { api } from '../api.js';
 import { state, pref, setPref, visibleDomains, domainById, on, emit } from '../store.js';
 import { toast, errorText, askName } from '../ui.js';
 import { faultText, conditionsName } from '../model.js';
+import { expectationGloss } from '../requirements.js';
+import { obtainRun, obtainRuns, offWhenSuspended, storedSet, suspended, suspendedNote } from '../runs.js';
 
 const REQUEST_SCHEMA = 'vv-run-request.v1';
 const MAX_COMPARE = 8;
@@ -184,6 +186,14 @@ const scheduleValidate = debounce(async () => {
     renderErrors();
     return;
   }
+  if (suspended()) {
+    // The host's validation belongs to an execution, which this build refuses. Looking for a stored
+    // run needs only the catalogue's own limits, checked above.
+    backendError = null;
+    validated = 'ok';
+    renderErrors();
+    return;
+  }
   const seq = ++validateSeq;
   validated = 'pending';
   renderErrors();
@@ -263,7 +273,14 @@ function demoCard(d, demo) {
   const ctrls = [...new Set(demo.requests.map((r) => label(cat.controllers, r.controller)))].join(', ');
   // Every non-default parameter and every fault of the demonstration's runs (never "no injected fault" while a noise or a limit is set).
   const conditions = [...new Set(demo.requests.map((r) => conditionsName(r, cat)))];
-  const runBtn = h('button', { type: 'button', class: 'btn btn-primary', dataset: { demo: demo.id }, onclick: () => runDemo(d, demo, runBtn) }, icon('play'), n > 1 ? `Run all ${n} and compare` : 'Run demonstration');
+  const runBtn = h('button', { type: 'button', class: 'btn btn-primary', dataset: { demo: demo.id }, onclick: () => runDemo(d, demo, runBtn) }, icon('play'), suspended() ? (n > 1 ? `Open the ${n} stored runs` : 'Open the stored run') : n > 1 ? `Run all ${n} and compare` : 'Run demonstration');
+  if (suspended()) {
+    runBtn.disabled = true;
+    storedSet(demo.requests).then((hits) => {
+      if (hits.every(Boolean)) runBtn.disabled = false;
+      else runBtn.textContent = 'Not recorded on this computer';
+    }).catch(() => {});
+  }
   return h('article', { class: 'demo', dataset: { demo: demo.id } },
     h('div', { class: 'demo-title' }, demo.title),
     h('div', { class: 'demo-meta' }, `${n} run${n > 1 ? 's' : ''} · ${ctrls} · seed ${[...new Set(demo.requests.map((r) => r.seed))].join(', ')} · ${conditions.join(' / ')}`),
@@ -273,7 +290,8 @@ function demoCard(d, demo) {
         h('p', null, prose(demo.narrative)),
         demo.look_at.length ? [h('h4', null, 'What to look at'), h('ul', null, demo.look_at.map((x) => h('li', null, prose(x))))] : null,
         h('h4', null, 'Expected result, stated by the domain'),
-        h('p', { class: 'expect' }, prose(demo.expectation)))),
+        h('p', { class: 'expect' }, prose(demo.expectation)),
+        expectationGloss(demo.expectation) ? h('p', { class: 'small dim demo-gloss' }, expectationGloss(demo.expectation)) : null)),
     h('div', null, runBtn));
 }
 
@@ -287,7 +305,8 @@ function renderMain() {
   formEl.append(h('header', { class: 'prep-head' },
     h('h1', null, 'Configure a run'),
     h('span', { class: 'dim mono' }, `${d.manifest.name} · ${d.manifest.contract.name} ${d.manifest.contract.major}.${d.manifest.contract.minor}`),
-    h('p', null, prose(d.manifest.description))));
+    h('p', null, prose(d.manifest.description)),
+    suspendedNote('Set the conditions and look for a stored run that has them.')));
 
   // Scenario
   const scSel = h('select', { class: 'select', id: 'f-scenario', 'aria-label': 'Scenario', 'aria-describedby': 'e-scenario', style: { maxWidth: '520px' }, onchange: (e) => {
@@ -486,12 +505,13 @@ function renderActions() {
   if (!actionbar || !form) return;
   clear(actionbar);
   const hasErr = Object.keys(errors).length > 0 || backendError;
-  const runBtn = h('button', { type: 'button', class: ['btn', 'btn-primary', busy === 'run' ? 'is-busy' : ''], id: 'run-mission', disabled: Boolean(busy) || hasErr || validated === 'pending', 'aria-keyshortcuts': 'Control+Enter', onclick: () => runMission() }, icon('play'), 'Run mission', h('kbd', null, 'Ctrl ↵'));
+  const runBtn = h('button', { type: 'button', class: ['btn', 'btn-primary', busy === 'run' ? 'is-busy' : ''], id: 'run-mission', disabled: Boolean(busy) || hasErr || validated === 'pending', 'aria-keyshortcuts': 'Control+Enter', onclick: () => runMission() }, icon('play'), suspended() ? 'Find a stored run' : 'Run mission', h('kbd', null, 'Ctrl ↵'));
   const n = form.compare.size + (form.compare.has(form.controller) ? 0 : 1);
-  const cmpBtn = h('button', { type: 'button', class: ['btn', busy === 'compare' ? 'is-busy' : ''], id: 'compare-controllers', disabled: Boolean(busy) || hasErr || form.compare.size < 1 || n > MAX_COMPARE, title: 'Runs the selected controllers and the current one on the same seed, faults and parameters', onclick: () => compareControllers() },
+  const cmpBtn = h('button', { type: 'button', class: ['btn', busy === 'compare' ? 'is-busy' : ''], id: 'compare-controllers', disabled: Boolean(busy) || hasErr || form.compare.size < 1 || n > MAX_COMPARE, title: suspended() ? 'Looks for the stored runs of the selected controllers with the same seed, faults and parameters' : 'Runs the selected controllers and the current one on the same seed, faults and parameters', onclick: () => compareControllers() },
     form.compare.size ? `Compare ${n} controllers` : 'Compare controllers');
-  const saveBtn = h('button', { type: 'button', class: 'btn btn-quiet', disabled: Boolean(busy) || hasErr, onclick: () => saveScenario() }, 'Save scenario…');
-  const state = validated === 'ok' ? h('span', { class: 'valid-state ok' }, icon('check'), 'Accepted by the platform')
+  // Saving asks the host to validate, so it waits for a build that may run.
+  const saveBtn = offWhenSuspended(h('button', { type: 'button', class: 'btn btn-quiet', disabled: Boolean(busy) || hasErr, onclick: () => saveScenario() }, 'Save scenario…'));
+  const state = validated === 'ok' ? h('span', { class: 'valid-state ok' }, icon('check'), suspended() ? 'Within the limits of the model' : 'Accepted by the platform')
     : validated === 'pending' ? h('span', { class: 'valid-state dim' }, 'Checking…')
       : hasErr ? h('span', { class: 'valid-state bad' }, icon('warn'), 'Fix the marked fields') : h('span', { class: 'valid-state dim' }, '');
   let preview = '';
@@ -513,11 +533,14 @@ export async function runMission() {
   if (Object.keys(errors).length) { renderErrors(); return; }
   setBusy('run');
   try {
-    const out = await api.run(buildRequest());
-    if (out.reused) toast('An identical run was already in the library; it was reopened, not recomputed.', 'info');
+    const out = await obtainRun(buildRequest());
+    if (out.recorded) toast('This is the stored run with these conditions. Nothing was computed.', 'info');
+    else if (out.reused) toast('An identical run was already in the library; it was reopened, not recomputed.', 'info');
     emit('runs-changed');
     navigate('run', { runId: out.run_id, meta: out.meta });
   } catch (e) {
+    // Nothing recorded is an answer, not a fault in the form: the controls stay on.
+    if (suspended() && e.kind === 'not_found') { toast(errorText(e), 'info'); return; }
     const [key, msg] = routeBackend(e.message || '');
     if (key === 'form') backendError = errorText(e); else errors[key] = msg;
     renderErrors();
@@ -539,7 +562,7 @@ async function compareControllers() {
 
 export async function runCompare(requests, demo) {
   try {
-    const items = await api.compare(requests);
+    const items = await obtainRuns(requests);
     emit('runs-changed');
     const runIds = [];
     const errorsOut = [];
@@ -547,6 +570,8 @@ export async function runCompare(requests, demo) {
       if (it.status === 'ok') runIds.push(it.outcome.run_id);
       else errorsOut.push({ request: requests[i], error: it.error });
     });
+    // Nothing recorded is an answer. Any other failure goes to Compare, which lists the error of each run.
+    if (!runIds.length && suspended() && errorsOut.every((e) => e.error.kind === 'not_found')) { toast(errorText(errorsOut[0].error), 'info'); return; }
     navigate('compare', { runIds, errors: errorsOut, demo });
   } catch (e) {
     toast(errorText(e), 'error');
@@ -560,7 +585,7 @@ async function runDemo(d, demo, btn) {
   btn.disabled = true;
   try {
     if (demo.requests.length === 1) {
-      const out = await api.run(demo.requests[0]);
+      const out = await obtainRun(demo.requests[0]);
       emit('runs-changed');
       navigate('run', { runId: out.run_id, meta: out.meta, demo });
     } else {

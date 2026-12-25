@@ -1,0 +1,794 @@
+{
+ "schema": "vv-horizon-catalogue.v1",
+ "categories": [
+  {
+   "id": "rovers",
+   "name": "Rovers"
+  },
+  {
+   "id": "buggies",
+   "name": "Buggies and haulers"
+  },
+  {
+   "id": "hovercraft",
+   "name": "Hovercraft"
+  },
+  {
+   "id": "landers",
+   "name": "Landers"
+  },
+  {
+   "id": "rockets",
+   "name": "Rockets"
+  },
+  {
+   "id": "rotorcraft",
+   "name": "Rotorcraft"
+  },
+  {
+   "id": "winged",
+   "name": "Winged"
+  },
+  {
+   "id": "airships",
+   "name": "Airships"
+  }
+ ],
+ "origins": {
+  "real": "Modelled on a real vehicle",
+  "inspired": "Inspired by a real vehicle",
+  "original": "Fictional"
+ },
+ "modes": [
+  {
+   "id": "manual",
+   "name": "Manual",
+   "drive": "You steer, accelerate and brake.",
+   "fly": "You set tilt and thrust directly."
+  },
+  {
+   "id": "assist",
+   "name": "Assisted",
+   "drive": "You drive; it slows for slopes and rocks, and resumes the route when you let go.",
+   "fly": "You command speed; it keeps the craft level."
+  },
+  {
+   "id": "auto",
+   "name": "Autonomous",
+   "drive": "Click a place: it plans a route and drives there. Click again to send it on.",
+   "fly": "Click a place: it takes off, flies there and lands. Click again to send it on."
+  }
+ ],
+ "notice": "Interactive approximation. Nothing here uses the laboratory's validated models, and recordings are not scientific evidence.",
+ "vehicles": [
+  {
+   "id": "rover",
+   "name": "Perseverance",
+   "category": "rovers",
+   "engine": "rover",
+   "summary": "Six driven wheels on an articulated rocker-bogie suspension. Slow, steady, and able to plan its own route.",
+   "origin": "real",
+   "origin_note": "NASA/JPL-Caltech model of the Mars 2020 rover, with the suspension separated for animation.",
+   "behaviour": "Driving feel is approximate: it travels up to 3 m/s, far faster than the real rover, and its grip values are not calibrated.",
+   "facts": [
+    [
+     "Length",
+     "3.0 m"
+    ],
+    [
+     "Top speed here",
+     "3 m/s"
+    ],
+    [
+     "Wheels",
+     "6"
+    ]
+   ],
+   "scenarios": [
+    "free-drive",
+    "traverse",
+    "circuit",
+    "summit",
+    "night"
+   ],
+   "unavailable": {},
+   "credit": "NASA/JPL-Caltech. No NASA affiliation or endorsement."
+  },
+  {
+   "id": "lrv",
+   "name": "Lunar Roving Vehicle",
+   "category": "buggies",
+   "engine": "wheels",
+   "summary": "Light four-wheel rover with springs on every wheel. Low gravity lets it leave the ground over crests.",
+   "origin": "inspired",
+   "origin_note": "Original model based on the published dimensions of the Apollo 15 to 17 rover.",
+   "behaviour": "Each wheel has its own spring, damper and grip. Mass, stiffness and grip are plausible values, not measured ones.",
+   "facts": [
+    [
+     "Length",
+     "3.1 m"
+    ],
+    [
+     "Top speed here",
+     "5 m/s"
+    ],
+    [
+     "Wheels",
+     "4, all steer"
+    ]
+   ],
+   "scenarios": [
+    "free-drive",
+    "traverse",
+    "circuit",
+    "summit",
+    "night"
+   ],
+   "unavailable": {},
+   "credit": "Original model. Dimensions from published Apollo documentation."
+  },
+  {
+   "id": "dune",
+   "name": "Dune Scout",
+   "category": "buggies",
+   "engine": "wheels",
+   "summary": "Long-travel electric buggy. The fastest on wheels, and the easiest one to roll over.",
+   "origin": "original",
+   "origin_note": "Fictional vehicle designed for this experience.",
+   "behaviour": "Same four-wheel model as the lunar rover, with more mass, power and suspension travel.",
+   "facts": [
+    [
+     "Length",
+     "4.1 m"
+    ],
+    [
+     "Top speed here",
+     "14 m/s"
+    ],
+    [
+     "Wheels",
+     "4, front steer"
+    ]
+   ],
+   "scenarios": [
+    "free-drive",
+    "traverse",
+    "circuit",
+    "summit",
+    "night"
+   ],
+   "unavailable": {},
+   "credit": "Original model."
+  },
+  {
+   "id": "mula",
+   "name": "Mule Hauler",
+   "category": "buggies",
+   "engine": "wheels",
+   "summary": "Nine-tonne cargo truck on four tall tyres. Heavy, hard to stop, and nimbler than it looks with all four wheels steering.",
+   "origin": "original",
+   "origin_note": "Fictional vehicle designed for this experience.",
+   "behaviour": "Same four-wheel model as the buggies, with far more mass and softer springs. Values are plausible, not measured.",
+   "facts": [
+    [
+     "Length",
+     "6.4 m"
+    ],
+    [
+     "Top speed here",
+     "8 m/s"
+    ],
+    [
+     "Wheels",
+     "4, all steer"
+    ]
+   ],
+   "scenarios": [
+    "free-drive",
+    "traverse",
+    "circuit",
+    "summit",
+    "night"
+   ],
+   "unavailable": {},
+   "credit": "Original model."
+  },
+  {
+   "id": "lontra",
+   "name": "Otter Hovercraft",
+   "category": "hovercraft",
+   "engine": "wheels",
+   "summary": "Amphibious craft on a cushion of air. It crosses lakes and open sea, and slides wide in every turn.",
+   "origin": "original",
+   "origin_note": "Fictional vehicle designed for this experience.",
+   "behaviour": "Four sprung points under the skirt, fan thrust and weak sideways hold, so it drifts. Water is no barrier; rocks still are. Values are plausible, not measured.",
+   "facts": [
+    [
+     "Length",
+     "5.8 m"
+    ],
+    [
+     "Top speed here",
+     "15 m/s"
+    ],
+    [
+     "Cushion",
+     "0.55 m"
+    ]
+   ],
+   "scenarios": [
+    "free-drive",
+    "traverse",
+    "circuit",
+    "summit",
+    "night"
+   ],
+   "unavailable": {
+    "sal": "An air cushion needs a thick atmosphere.",
+    "colinas": "An air cushion needs a thick atmosphere.",
+    "desfiladeiro": "An air cushion needs a thick atmosphere.",
+    "lua": "An air cushion needs a thick atmosphere.",
+    "gelo": "An air cushion needs a thick atmosphere.",
+    "noctis": "An air cushion needs a thick atmosphere."
+   },
+   "credit": "Original model."
+  },
+  {
+   "id": "lm",
+   "name": "Apollo Lunar Module",
+   "category": "landers",
+   "engine": "flight",
+   "summary": "Two-stage crewed lander with four wide legs. Forgiving on slopes, heavy to stop.",
+   "origin": "real",
+   "origin_note": "NASA model of the Apollo Lunar Module, scaled to the published leg span.",
+   "behaviour": "Rigid-body flight with sprung legs. Thrust is scaled to each world's gravity so that it can fly everywhere, which is fiction.",
+   "facts": [
+    [
+     "Height",
+     "7.0 m"
+    ],
+    [
+     "Leg span",
+     "9.4 m"
+    ],
+    [
+     "Legs",
+     "4"
+    ]
+   ],
+   "scenarios": [
+    "free",
+    "descent",
+    "slope",
+    "hop",
+    "engine-out",
+    "survey"
+   ],
+   "unavailable": {},
+   "credit": "NASA. No NASA affiliation or endorsement."
+  },
+  {
+   "id": "modulo",
+   "name": "Utility Lander",
+   "category": "landers",
+   "engine": "flight",
+   "summary": "Low, wide cargo lander. The most stable choice for a slope.",
+   "origin": "original",
+   "origin_note": "Fictional vehicle designed for this experience.",
+   "behaviour": "Rigid-body flight with sprung legs. Thrust is scaled to each world's gravity, which is fiction.",
+   "facts": [
+    [
+     "Height",
+     "6.6 m"
+    ],
+    [
+     "Leg span",
+     "9.4 m"
+    ],
+    [
+     "Legs",
+     "4"
+    ]
+   ],
+   "scenarios": [
+    "free",
+    "descent",
+    "slope",
+    "hop",
+    "engine-out",
+    "survey"
+   ],
+   "unavailable": {},
+   "credit": "Original model."
+  },
+  {
+   "id": "saltador",
+   "name": "Hopper",
+   "category": "rockets",
+   "engine": "flight",
+   "summary": "Light single-engine rocket. Quick to respond and good for short hops.",
+   "origin": "original",
+   "origin_note": "Fictional vehicle designed for this experience.",
+   "behaviour": "Rigid-body flight with sprung legs. Thrust is scaled to each world's gravity, which is fiction.",
+   "facts": [
+    [
+     "Height",
+     "13 m"
+    ],
+    [
+     "Leg span",
+     "6.4 m"
+    ],
+    [
+     "Legs",
+     "4"
+    ]
+   ],
+   "scenarios": [
+    "free",
+    "descent",
+    "slope",
+    "hop",
+    "engine-out",
+    "survey"
+   ],
+   "unavailable": {},
+   "credit": "Original model."
+  },
+  {
+   "id": "foguetao",
+   "name": "Booster",
+   "category": "rockets",
+   "engine": "flight",
+   "summary": "A tall reusable first stage. It carries a lot of momentum and tips easily on uneven ground.",
+   "origin": "inspired",
+   "origin_note": "Original model of a generic reusable first stage. It does not reproduce a specific rocket.",
+   "behaviour": "Recreational flight model. It is not the laboratory's M9 landing model, and its results are not evidence for it.",
+   "facts": [
+    [
+     "Height",
+     "42 m"
+    ],
+    [
+     "Leg span",
+     "17 m"
+    ],
+    [
+     "Legs",
+     "4"
+    ]
+   ],
+   "scenarios": [
+    "free",
+    "descent",
+    "slope",
+    "hop",
+    "engine-out",
+    "survey"
+   ],
+   "unavailable": {},
+   "credit": "Original model."
+  },
+  {
+   "id": "gannet",
+   "name": "Gannet Ship",
+   "category": "rockets",
+   "engine": "flight",
+   "summary": "Climbs, cuts its engine and falls belly first on four flaps, then swings upright to land.",
+   "origin": "inspired",
+   "origin_note": "Inspired by reusable spacecraft that descend belly first. Original shape without logos; it is not a model of any specific vehicle.",
+   "behaviour": "The belly-first fall happens only where the air is thick (the Earth worlds and Titan) and on long hops; elsewhere it flies like a lander. Drag and flap values are invented.",
+   "facts": [
+    [
+     "Height",
+     "24 m"
+    ],
+    [
+     "Leg span",
+     "9.6 m"
+    ],
+    [
+     "Flaps",
+     "4"
+    ]
+   ],
+   "scenarios": [
+    "free",
+    "descent",
+    "slope",
+    "hop",
+    "engine-out",
+    "survey"
+   ],
+   "unavailable": {},
+   "credit": "Original model."
+  },
+  {
+   "id": "ingenuity",
+   "name": "Ingenuity",
+   "category": "rotorcraft",
+   "engine": "rotor",
+   "summary": "The 1.8 kg Mars helicopter with two counter-rotating rotors. Tiny, agile, and sensitive to wind.",
+   "origin": "real",
+   "origin_note": "NASA/JPL-Caltech model of the Mars helicopter, with separate rotors.",
+   "behaviour": "Lift follows air density and battery charge drains with thrust. Blade dynamics and ground effect are left out.",
+   "facts": [
+    [
+     "Rotor span",
+     "1.2 m"
+    ],
+    [
+     "Mass",
+     "1.8 kg"
+    ],
+    [
+     "Rotors",
+     "2, coaxial"
+    ]
+   ],
+   "scenarios": [
+    "free",
+    "hop",
+    "survey",
+    "slope"
+   ],
+   "unavailable": {
+    "lua": "There is no air here, so rotors produce no lift.",
+    "gelo": "There is no air here, so rotors produce no lift."
+   },
+   "credit": "NASA/JPL-Caltech. No NASA affiliation or endorsement."
+  },
+  {
+   "id": "octo",
+   "name": "Titan Octocopter",
+   "category": "rotorcraft",
+   "engine": "rotor",
+   "summary": "Car-sized craft with eight rotors in four pairs, made for Titan's dense air.",
+   "origin": "inspired",
+   "origin_note": "Original model inspired by the published concept of NASA's Dragonfly mission.",
+   "behaviour": "Same rotor model as Ingenuity. Mass and rotor size are close to published Dragonfly figures; the rest is approximate.",
+   "facts": [
+    [
+     "Length",
+     "3.9 m"
+    ],
+    [
+     "Mass",
+     "875 kg"
+    ],
+    [
+     "Rotors",
+     "8"
+    ]
+   ],
+   "scenarios": [
+    "free",
+    "hop",
+    "survey",
+    "slope"
+   ],
+   "unavailable": {
+    "sal": "The Martian air is too thin to lift 875 kg.",
+    "colinas": "The Martian air is too thin to lift 875 kg.",
+    "desfiladeiro": "The Martian air is too thin to lift 875 kg.",
+    "vulcao": "Its rotors cannot lift 875 kg in Earth's gravity.",
+    "costa": "Its rotors cannot lift 875 kg in Earth's gravity.",
+    "lua": "There is no air here, so rotors produce no lift.",
+    "gelo": "There is no air here, so rotors produce no lift.",
+    "noctis": "The Martian air is too thin to lift 875 kg.",
+    "serra": "Its rotors cannot lift 875 kg in Earth's gravity.",
+    "karst": "Its rotors cannot lift 875 kg in Earth's gravity."
+   },
+   "credit": "Original model."
+  },
+  {
+   "id": "quad",
+   "name": "Survey Quadcopter",
+   "category": "rotorcraft",
+   "engine": "rotor",
+   "summary": "A metre-wide camera drone. The quickest way to look around a world with air.",
+   "origin": "inspired",
+   "origin_note": "Original model in the style of professional survey drones. It does not reproduce a product.",
+   "behaviour": "Same rotor model as Ingenuity. Lift follows air density and battery charge drains with thrust.",
+   "facts": [
+    [
+     "Span",
+     "1.3 m"
+    ],
+    [
+     "Mass",
+     "9 kg"
+    ],
+    [
+     "Rotors",
+     "4"
+    ]
+   ],
+   "scenarios": [
+    "free",
+    "hop",
+    "survey",
+    "slope"
+   ],
+   "unavailable": {
+    "sal": "The Martian air is too thin for these rotors.",
+    "colinas": "The Martian air is too thin for these rotors.",
+    "desfiladeiro": "The Martian air is too thin for these rotors.",
+    "lua": "There is no air here, so rotors produce no lift.",
+    "gelo": "There is no air here, so rotors produce no lift.",
+    "noctis": "The Martian air is too thin for these rotors."
+   },
+   "credit": "Original model."
+  },
+  {
+   "id": "garca",
+   "name": "Heron Tiltrotor",
+   "category": "winged",
+   "engine": "winged",
+   "summary": "Takes off like a helicopter, tilts its rotors and crosses the map on its wings.",
+   "origin": "original",
+   "origin_note": "Fictional vehicle designed for this experience.",
+   "behaviour": "Wing lift and drag follow air density, speed and angle of attack in a simplified model. The transition between hover and cruise is approximate.",
+   "facts": [
+    [
+     "Wingspan",
+     "11 m"
+    ],
+    [
+     "Mass",
+     "2.4 t"
+    ],
+    [
+     "Rotors",
+     "2, tilting"
+    ]
+   ],
+   "scenarios": [
+    "free",
+    "hop",
+    "survey",
+    "slope"
+   ],
+   "unavailable": {
+    "sal": "The Martian air is too thin for its wings and rotors.",
+    "colinas": "The Martian air is too thin for its wings and rotors.",
+    "desfiladeiro": "The Martian air is too thin for its wings and rotors.",
+    "lua": "There is no air here, so wings and rotors produce no lift.",
+    "gelo": "There is no air here, so wings and rotors produce no lift.",
+    "noctis": "The Martian air is too thin for its wings and rotors."
+   },
+   "credit": "Original model."
+  },
+  {
+   "id": "dirigivel",
+   "name": "Cirrus Airship",
+   "category": "airships",
+   "engine": "airship",
+   "summary": "Floats on its own gas and steers with small fans. Unhurried, and at the mercy of the wind.",
+   "origin": "original",
+   "origin_note": "Fictional vehicle designed for this experience.",
+   "behaviour": "Buoyancy almost cancels its weight and four fans do the rest. Ballast is trimmed to each world's air, which is fiction.",
+   "facts": [
+    [
+     "Length",
+     "24 m"
+    ],
+    [
+     "Envelope",
+     "620 m³"
+    ],
+    [
+     "Fans",
+     "4, vectored"
+    ]
+   ],
+   "scenarios": [
+    "free",
+    "hop",
+    "survey"
+   ],
+   "unavailable": {
+    "sal": "The Martian air is too thin to float in.",
+    "colinas": "The Martian air is too thin to float in.",
+    "desfiladeiro": "The Martian air is too thin to float in.",
+    "lua": "There is no air here to float in.",
+    "gelo": "There is no air here to float in.",
+    "noctis": "The Martian air is too thin to float in."
+   },
+   "credit": "Original model."
+  }
+ ],
+ "worlds": [
+  {
+   "id": "sal",
+   "name": "Salt Crossing",
+   "place": "Mars",
+   "kind": "illustrative",
+   "summary": "Pale salt flats, low dunes and a worn crater. The gentlest place to start."
+  },
+  {
+   "id": "colinas",
+   "name": "Iron Hills",
+   "place": "Mars",
+   "kind": "fictional",
+   "summary": "Iron-rich ridges and valleys. You have to pick a pass."
+  },
+  {
+   "id": "desfiladeiro",
+   "name": "Slab Canyon",
+   "place": "Mars",
+   "kind": "fictional",
+   "summary": "A canyon floor between stepped walls, with a side valley up to a terrace."
+  },
+  {
+   "id": "lua",
+   "name": "Sea of Serenity",
+   "place": "Moon",
+   "kind": "illustrative",
+   "summary": "Craters, old massifs, one-sixth gravity and long braking distances."
+  },
+  {
+   "id": "tita",
+   "name": "Shangri-La Dunes",
+   "place": "Titan",
+   "kind": "illustrative",
+   "summary": "Long dunes under thick orange haze. Dense air, very little shadow."
+  },
+  {
+   "id": "vulcao",
+   "name": "Basalt Slope",
+   "place": "Earth",
+   "kind": "fictional",
+   "summary": "Lava lobes, moss and cinder cones below a snow-capped volcano."
+  },
+  {
+   "id": "gelo",
+   "name": "Conamara Ice",
+   "place": "Europa",
+   "kind": "illustrative",
+   "summary": "Broken ice plates and ridges with Jupiter on the horizon. Very little grip."
+  },
+  {
+   "id": "costa",
+   "name": "Marisma Spaceport",
+   "place": "Earth",
+   "kind": "fictional",
+   "summary": "A coastal launch site: concrete pads, service roads, dunes and open sea."
+  },
+  {
+   "id": "serra",
+   "name": "Alta Serra",
+   "place": "Earth",
+   "kind": "fictional",
+   "summary": "A 1.5 km alpine valley with forest, huts and snow above. The lake and river are no place to land, and wheels cross at one ford."
+  },
+  {
+   "id": "noctis",
+   "name": "Noctis Mesas",
+   "place": "Mars",
+   "kind": "fictional",
+   "summary": "1.5 km of flat-topped mesas over a maze of canyon floors. Hop between the summits."
+  },
+  {
+   "id": "karst",
+   "name": "Tower Karst",
+   "place": "Earth",
+   "kind": "fictional",
+   "summary": "1.5 km of limestone towers over a winding river and rice fields. Wheels cross at the ford; a hovercraft crosses anywhere."
+  }
+ ],
+ "scenarios": [
+  {
+   "id": "free-drive",
+   "name": "Drive anywhere",
+   "kind": "drive",
+   "summary": "No fixed objective. Click a place and the vehicle drives there. Shift-click adds more stops."
+  },
+  {
+   "id": "free",
+   "name": "Fly anywhere",
+   "kind": "fly",
+   "summary": "Start parked. Click a place: it takes off, flies there and lands. Then click the next one.",
+   "start": "livre"
+  },
+  {
+   "id": "traverse",
+   "name": "Traverse",
+   "kind": "drive",
+   "summary": "Reach a distant destination by any route. Click anywhere to change it."
+  },
+  {
+   "id": "circuit",
+   "name": "Circuit",
+   "kind": "drive",
+   "summary": "Pass six gates in order, against the clock."
+  },
+  {
+   "id": "summit",
+   "name": "Summit",
+   "kind": "drive",
+   "summary": "Climb to the highest ground the vehicle can reach."
+  },
+  {
+   "id": "night",
+   "name": "Night traverse",
+   "kind": "drive",
+   "summary": "The same crossing after dark, on headlights.",
+   "light": "night"
+  },
+  {
+   "id": "descent",
+   "name": "Descent",
+   "kind": "fly",
+   "summary": "Start 230 m up with the landing site off to one side.",
+   "start": "descida"
+  },
+  {
+   "id": "slope",
+   "name": "Slope landing",
+   "kind": "fly",
+   "summary": "Set down on an incline, exactly on the mark.",
+   "start": "encosta"
+  },
+  {
+   "id": "hop",
+   "name": "Hop",
+   "kind": "fly",
+   "summary": "Lift off, cross the terrain and land at a new site.",
+   "start": "salto"
+  },
+  {
+   "id": "engine-out",
+   "name": "Reduced thrust",
+   "kind": "fly",
+   "summary": "The descent again, with thrust cut to 55% from the first second.",
+   "start": "descida",
+   "failure": true
+  },
+  {
+   "id": "survey",
+   "name": "Survey",
+   "kind": "fly",
+   "summary": "Visit three sites. Land at each one before moving on.",
+   "start": "salto"
+  }
+ ],
+ "featured": [
+  {
+   "id": "tour",
+   "title": "Fly anywhere",
+   "vehicle": "saltador",
+   "world": "lua",
+   "scenario": "free",
+   "mode": "auto",
+   "summary": "Click a crater rim. The hopper takes off, flies there and lands. Then pick the next one."
+  },
+  {
+   "id": "cross",
+   "title": "Cross on wings",
+   "vehicle": "garca",
+   "world": "serra",
+   "scenario": "free",
+   "mode": "auto",
+   "summary": "Lift off beside the lake, tilt into cruise and land wherever you point."
+  },
+  {
+   "id": "drive",
+   "title": "Point and drive",
+   "vehicle": "rover",
+   "world": "colinas",
+   "scenario": "free-drive",
+   "mode": "auto",
+   "summary": "Pick a ridge. The rover plans a way around the rocks and drives there."
+  },
+  {
+   "id": "booster",
+   "title": "Land a booster",
+   "vehicle": "foguetao",
+   "world": "costa",
+   "scenario": "descent",
+   "mode": "assist",
+   "summary": "Bring a 42 m first stage down on the coastal pad."
+  }
+ ]
+}

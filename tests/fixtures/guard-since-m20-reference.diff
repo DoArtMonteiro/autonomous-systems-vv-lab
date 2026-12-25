@@ -1,0 +1,305 @@
+diff --git a/crates/vv-ascent/Cargo.lock b/crates/vv-ascent/Cargo.lock
+index b01af64..2b4759d 100644
+--- a/crates/vv-ascent/Cargo.lock
++++ b/crates/vv-ascent/Cargo.lock
+@@ -126,5 +126,5 @@ dependencies = [
+ name = "serde_json"
+-version = "1.0.151"
++version = "1.0.157"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
++checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
+ dependencies = [
+diff --git a/crates/vv-ascent/Cargo.toml b/crates/vv-ascent/Cargo.toml
+index cb50d4b..300efde 100644
+--- a/crates/vv-ascent/Cargo.toml
++++ b/crates/vv-ascent/Cargo.toml
+@@ -14,3 +14,3 @@ path = "src/main.rs"
+ serde = { version = "=1.0.229", features = ["derive"] }
+-serde_json = "=1.0.151"
++serde_json = "=1.0.157"
+ sha2 = "=0.10.9"
+diff --git a/crates/vv-ascent/src/lib.rs b/crates/vv-ascent/src/lib.rs
+index e6d1586..01111b1 100644
+--- a/crates/vv-ascent/src/lib.rs
++++ b/crates/vv-ascent/src/lib.rs
+@@ -11,2 +11,4 @@ pub mod run;
+ pub mod sim;
++#[path = "../../../src/stream_guard.rs"]
++pub mod stream_guard;
+ pub mod verify;
+@@ -33,2 +35,6 @@ pub fn source_sha256() -> String {
+         ("src/prng.rs", include_str!("prng.rs")),
++        (
++            "../../../src/stream_guard.rs",
++            include_str!("../../../src/stream_guard.rs"),
++        ),
+         ("src/run.rs", include_str!("run.rs")),
+diff --git a/crates/vv-ascent/src/main.rs b/crates/vv-ascent/src/main.rs
+index 7f3e6b8..0d87171 100644
+--- a/crates/vv-ascent/src/main.rs
++++ b/crates/vv-ascent/src/main.rs
+@@ -32,2 +32,9 @@ fn main() -> ExitCode {
+     let args: Vec<String> = std::env::args().skip(1).collect();
++    if matches!(
++        args.first().map(String::as_str),
++        Some("run" | "summary" | "replay")
++    ) {
++        eprintln!("{}", vv_ascent::stream_guard::EXECUTION_SUSPENDED);
++        return ExitCode::from(3);
++    }
+     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+diff --git a/crates/vv-ascent/src/model.rs b/crates/vv-ascent/src/model.rs
+index 90934f2..11950b0 100644
+--- a/crates/vv-ascent/src/model.rs
++++ b/crates/vv-ascent/src/model.rs
+@@ -398,2 +398,3 @@ pub fn prepare(case: &Case, seed: u64) -> Result<Prepared, String> {
+     validate(case)?;
++    crate::stream_guard::check_seed(seed)?;
+     let d = &case.dispersions;
+diff --git a/crates/vv-ascent/src/prng.rs b/crates/vv-ascent/src/prng.rs
+index 1a946ab..75abc9c 100644
+--- a/crates/vv-ascent/src/prng.rs
++++ b/crates/vv-ascent/src/prng.rs
+@@ -6,3 +6,3 @@
+ 
+-const GOLDEN: u64 = 0x9E37_79B9_7F4A_7C15;
++use crate::stream_guard::{self, GOLDEN};
+ const TWO_POW_53: f64 = 9_007_199_254_740_992.0;
+@@ -35,2 +35,3 @@ impl SplitMix64 {
+     pub fn stream(seed: u64, source: u64) -> Self {
++        stream_guard::check_stream(seed, source, 1).expect("SplitMix64");
+         SplitMix64::new(seed ^ source.wrapping_mul(GOLDEN))
+@@ -39,7 +40,3 @@ impl SplitMix64 {
+     pub fn next_u64(&mut self) -> u64 {
+-        self.state = self.state.wrapping_add(GOLDEN);
+-        let mut z = self.state;
+-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+-        z ^ (z >> 31)
++        stream_guard::advance(&mut self.state).expect("SplitMix64")
+     }
+diff --git a/crates/vv-ascent/src/sim.rs b/crates/vv-ascent/src/sim.rs
+index 3a2b308..9157a9d 100644
+--- a/crates/vv-ascent/src/sim.rs
++++ b/crates/vv-ascent/src/sim.rs
+@@ -270,2 +270,3 @@ fn ticks(s: f64) -> u64 {
+ pub fn simulate(prep: &Prepared) -> Simulation {
++    crate::stream_guard::check_execution().expect("ascent execution suspended");
+     let t = &prep.truth;
+diff --git a/crates/vv-rocket/Cargo.lock b/crates/vv-rocket/Cargo.lock
+index 33edd61..c6f2aab 100644
+--- a/crates/vv-rocket/Cargo.lock
++++ b/crates/vv-rocket/Cargo.lock
+@@ -126,5 +126,5 @@ dependencies = [
+ name = "serde_json"
+-version = "1.0.151"
++version = "1.0.157"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
++checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
+ dependencies = [
+diff --git a/crates/vv-rocket/Cargo.toml b/crates/vv-rocket/Cargo.toml
+index b6999ea..8e521e6 100644
+--- a/crates/vv-rocket/Cargo.toml
++++ b/crates/vv-rocket/Cargo.toml
+@@ -14,3 +14,3 @@ path = "src/main.rs"
+ serde = { version = "=1.0.229", features = ["derive"] }
+-serde_json = "=1.0.151"
++serde_json = "=1.0.157"
+ sha2 = "=0.10.9"
+diff --git a/crates/vv-rocket/src/landing_model.rs b/crates/vv-rocket/src/landing_model.rs
+index 1a1b9af..c985f00 100644
+--- a/crates/vv-rocket/src/landing_model.rs
++++ b/crates/vv-rocket/src/landing_model.rs
+@@ -772,2 +772,3 @@ pub(crate) fn prepare_unpinned(case: &LandingCase, seed: u64) -> Result<Prepared
+     if dispersed {
++        crate::stream_guard::check_seed(seed)?;
+         let d = &case.dispersion;
+diff --git a/crates/vv-rocket/src/landing_sim.rs b/crates/vv-rocket/src/landing_sim.rs
+index bedf247..ae8fb88 100644
+--- a/crates/vv-rocket/src/landing_sim.rs
++++ b/crates/vv-rocket/src/landing_sim.rs
+@@ -97,2 +97,4 @@ struct Cycle {
+ pub fn simulate_landing(prep: &PreparedLanding) -> Result<LandingRun, String> {
++    crate::stream_guard::check_execution()?;
++    crate::stream_guard::check_seed(prep.seed)?;
+     let truth = &prep.truth;
+diff --git a/crates/vv-rocket/src/lib.rs b/crates/vv-rocket/src/lib.rs
+index 49e2f44..4c864a1 100644
+--- a/crates/vv-rocket/src/lib.rs
++++ b/crates/vv-rocket/src/lib.rs
+@@ -19,2 +19,4 @@ pub mod run;
+ pub mod sim;
++#[path = "../../../src/stream_guard.rs"]
++pub mod stream_guard;
+ pub mod verify;
+@@ -49,2 +51,6 @@ pub fn source_sha256() -> String {
+         ("src/prng.rs", include_str!("prng.rs")),
++        (
++            "../../../src/stream_guard.rs",
++            include_str!("../../../src/stream_guard.rs"),
++        ),
+         ("src/run.rs", include_str!("run.rs")),
+diff --git a/crates/vv-rocket/src/main.rs b/crates/vv-rocket/src/main.rs
+index d5e8bfa..1bc1776 100644
+--- a/crates/vv-rocket/src/main.rs
++++ b/crates/vv-rocket/src/main.rs
+@@ -26,2 +26,9 @@ fn main() -> ExitCode {
+     let args: Vec<String> = std::env::args().skip(1).collect();
++    if matches!(
++        args.first().map(String::as_str),
++        Some("run" | "land" | "replay" | "verify")
++    ) {
++        eprintln!("{}", vv_rocket::stream_guard::EXECUTION_SUSPENDED);
++        return ExitCode::from(3);
++    }
+     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+diff --git a/crates/vv-rocket/src/prng.rs b/crates/vv-rocket/src/prng.rs
+index 96c9987..a87b104 100644
+--- a/crates/vv-rocket/src/prng.rs
++++ b/crates/vv-rocket/src/prng.rs
+@@ -5,3 +5,3 @@
+ 
+-const GOLDEN: u64 = 0x9E37_79B9_7F4A_7C15;
++use crate::stream_guard::{self, GOLDEN};
+ const TWO_POW_53: f64 = 9_007_199_254_740_992.0;
+@@ -36,2 +36,3 @@ impl SplitMix64 {
+     pub fn stream(seed: u64, source: u64) -> Self {
++        stream_guard::check_stream(seed, source, 1).expect("SplitMix64");
+         SplitMix64::new(seed ^ source.wrapping_mul(GOLDEN))
+@@ -40,7 +41,3 @@ impl SplitMix64 {
+     pub fn next_u64(&mut self) -> u64 {
+-        self.state = self.state.wrapping_add(GOLDEN);
+-        let mut z = self.state;
+-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+-        z ^ (z >> 31)
++        stream_guard::advance(&mut self.state).expect("SplitMix64")
+     }
+diff --git a/crates/vv-rocket/src/sim.rs b/crates/vv-rocket/src/sim.rs
+index 74ff52f..bcbb140 100644
+--- a/crates/vv-rocket/src/sim.rs
++++ b/crates/vv-rocket/src/sim.rs
+@@ -112,2 +112,3 @@ fn crossing_fraction(z0: f64, vz0: f64, z1: f64, vz1: f64, h: f64) -> f64 {
+ pub fn simulate(p: &Prepared, keep_states: bool) -> Result<Run, String> {
++    crate::stream_guard::check_execution()?;
+     let mut s = State {
+diff --git a/desktop/domain-ground/src/native.rs b/desktop/domain-ground/src/native.rs
+index 930d0e2..325b0f2 100644
+--- a/desktop/domain-ground/src/native.rs
++++ b/desktop/domain-ground/src/native.rs
+@@ -105,2 +105,3 @@ pub fn run_args(
+ pub fn run_m4(a: &RunArgs) -> Result<(), String> {
++    vv_platform::stream_guard::check_xorshift()?;
+     let exe = locate()?;
+@@ -127,2 +128,3 @@ pub fn run_m4(a: &RunArgs) -> Result<(), String> {
+ pub fn replay_m4(manifest: &Path) -> Result<String, String> {
++    vv_platform::stream_guard::check_xorshift()?;
+     let exe = locate()?;
+diff --git a/desktop/domain-reference/src/main.rs b/desktop/domain-reference/src/main.rs
+index eda0d78..7c047d3 100644
+--- a/desktop/domain-reference/src/main.rs
++++ b/desktop/domain-reference/src/main.rs
+@@ -19,3 +19,7 @@ use vv_platform::*;
+ const MANIFEST: &str = include_str!("../domain.json");
+-const SOURCE: &str = include_str!("main.rs");
++const SOURCE: &str = concat!(
++    include_str!("main.rs"),
++    "\0",
++    include_str!("../../../src/stream_guard.rs")
++);
+ const TICKS: i64 = 500;
+@@ -44,7 +48,3 @@ impl SplitMix {
+     fn next(&mut self) -> u64 {
+-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+-        let mut z = self.0;
+-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+-        z ^ (z >> 31)
++        stream_guard::advance(&mut self.0).expect("SplitMix64")
+     }
+@@ -63,2 +63,9 @@ fn param(request: &RunRequest, id: &str) -> i64 {
+ 
++fn check_noise(request: &RunRequest) -> Result<(), &'static str> {
++    if param(request, "noise_mm") != 0 {
++        stream_guard::check_state(request.seed, TICKS as u64 + 1)?;
++    }
++    Ok(())
++}
++
+ fn simulate(request: &RunRequest) -> Trace {
+@@ -396,2 +403,3 @@ impl DomainHost for Reference {
+         }
++        check_noise(&request)?;
+         Ok(request)
+@@ -400,2 +408,3 @@ impl DomainHost for Reference {
+     fn run(&self, request: &RunRequest, out: &Path) -> Result<RunRecord, HostError> {
++        check_noise(request).map_err(|e| HostError::Simulation(e.into()))?;
+         let trace = simulate(request);
+@@ -414,3 +423,3 @@ impl DomainHost for Reference {
+         let same = match (&stored, &record) {
+-            (Some(t), Some(r)) => &simulate(&r.request) == t,
++            (Some(t), Some(r)) if check_noise(&r.request).is_ok() => &simulate(&r.request) == t,
+             _ => false,
+diff --git a/src/actuator.rs b/src/actuator.rs
+index 6c5c4db..4d3ca21 100644
+--- a/src/actuator.rs
++++ b/src/actuator.rs
+@@ -305,2 +305,3 @@ impl ActuatorModel {
+         config.validate(steps)?;
++        crate::stream_guard::check_xorshift()?;
+         let cancel_pending_on_fallback = config.cancel_pending_on_fallback;
+@@ -580,6 +581,3 @@ fn combine_seeds(mission_seed: u64, actuator_seed: u64) -> u64 {
+ fn splitmix64(mut value: u64) -> u64 {
+-    value = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
+-    value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+-    value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+-    value ^ (value >> 31)
++    crate::stream_guard::advance(&mut value).expect("SplitMix64")
+ }
+diff --git a/src/engine.rs b/src/engine.rs
+index 2cccd77..73f1fb3 100644
+--- a/src/engine.rs
++++ b/src/engine.rs
+@@ -94,2 +94,3 @@ fn execute_inner(
+ ) -> Result<CoreOutput, LabError> {
++    crate::stream_guard::check_xorshift().map_err(|e| LabError(e.into()))?;
+     let mut recorder = Recorder::new();
+diff --git a/src/lib.rs b/src/lib.rs
+index 37f49bd..1b5aa15 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -11,2 +11,3 @@ pub mod prng;
+ pub mod simulation;
++pub mod stream_guard;
+ pub mod temporal;
+diff --git a/src/main.rs b/src/main.rs
+index b4e1f44..12383b8 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -44,2 +44,8 @@ fn main() -> ExitCode {
+ fn execute_cli(args: Vec<String>) -> Result<u8, String> {
++    if matches!(
++        args.first().map(String::as_str),
++        Some("run" | "run-m4" | "compare-m4" | "replay-m4" | "replay" | "benchmark" | "analyze")
++    ) {
++        return Err(autonomous_systems_vv_lab::stream_guard::EXECUTION_SUSPENDED.into());
++    }
+     match args.first().map(String::as_str) {
+diff --git a/src/prng.rs b/src/prng.rs
+index ca91c50..348707f 100644
+--- a/src/prng.rs
++++ b/src/prng.rs
+@@ -16,2 +16,3 @@ impl XorShift64Star {
+     pub fn next_u64(&mut self) -> u64 {
++        crate::stream_guard::check_xorshift().expect("XorShift64*");
+         let mut value = self.state;
+diff --git a/src/simulation/controller_evaluation.rs b/src/simulation/controller_evaluation.rs
+index 0cdc965..129f56b 100644
+--- a/src/simulation/controller_evaluation.rs
++++ b/src/simulation/controller_evaluation.rs
+@@ -152,2 +152,3 @@ pub fn source_sha256() -> String {
+         ("src/prng.rs", include_str!("../prng.rs")),
++        ("src/stream_guard.rs", include_str!("../stream_guard.rs")),
+         ("src/simulation.rs", include_str!("../simulation.rs")),

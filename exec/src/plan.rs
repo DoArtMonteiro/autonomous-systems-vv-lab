@@ -236,11 +236,46 @@ impl Plan {
         spec_bytes: &[u8],
         base_bytes: Vec<u8>,
     ) -> Result<Self, String> {
+        autonomous_systems_vv_lab::stream_guard::check_execution()?;
         let domain = by_id(&experiment.domain).ok_or("unknown domain")?;
+        if let Some(seeds) = &experiment.seeds {
+            use crate::seeds::SeedSpec;
+            match seeds {
+                SeedSpec::List { values } => {
+                    for &seed in values {
+                        crate::policy::refuse_protected(seed, seed)?;
+                    }
+                }
+                SeedSpec::Range { first, count } => {
+                    let end = count
+                        .checked_sub(1)
+                        .and_then(|n| first.checked_add(n))
+                        .ok_or("invalid seed range")?;
+                    crate::policy::refuse_protected(*first, end)?;
+                }
+                SeedSpec::Derived { low, high, .. } => {
+                    crate::policy::refuse_protected(*low, *high)?
+                }
+            }
+        }
         let base_value: Value = serde_json::from_slice(&base_bytes)
             .map_err(|e| format!("base case is not JSON: {e}"))?;
         let arms = experiment.arms();
         let d = experiment.parameters.len();
+        if matches!(
+            experiment.seeds,
+            Some(crate::seeds::SeedSpec::Derived { .. })
+        ) || matches!(experiment.design, Design::LatinHypercube { .. })
+        {
+            autonomous_systems_vv_lab::stream_guard::check_derivation()?;
+        }
+        if let Design::Saltelli { base_samples, seed } = &experiment.design {
+            let words = base_samples
+                .checked_mul(2)
+                .and_then(|n| n.checked_mul(d as u64))
+                .ok_or("Número de posições de Saltelli inválido.")?;
+            autonomous_systems_vv_lab::stream_guard::check_state(*seed, words)?;
+        }
         let (points, roles) = unit_points(&experiment.design, d);
         let cells: Vec<Cell> = points
             .iter()

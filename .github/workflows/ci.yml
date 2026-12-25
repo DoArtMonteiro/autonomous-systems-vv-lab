@@ -8,10 +8,16 @@ on:
 permissions:
   contents: read
 
+# `src/stream_guard.rs` can suspend scientific execution. While it does, the steps that need a new
+# simulation are skipped, the tests that need one are named in tests/suspended.json, and both are
+# reported as not run. The guard itself is what decides: see the step "Read whether ... suspended".
+
 jobs:
   check:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    outputs:
+      execution: ${{ steps.execution.outputs.state }}
     strategy:
       fail-fast: false
       matrix:
@@ -24,6 +30,9 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          # The identity tests of M20 read the simulators of a reference commit.
+          fetch-depth: 0
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -60,18 +69,28 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
 
-      - name: Run Rust integration tests
-        run: cargo test --locked --all-targets
+      - name: Build release binary
+        run: cargo build --locked --release
+
+      - name: Read whether scientific execution is suspended
+        id: execution
+        run: |
+          state=$(python scripts/suspended_tests.py state --binary target/release/vv-lab${{ matrix.exe_suffix }})
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+          echo "scientific execution: $state"
+
+      - name: Run Rust tests that need no suspended simulation
+        env:
+          # The recreational engine flies whole missions in its tests.
+          CARGO_PROFILE_TEST_OPT_LEVEL: "1"
+        run: python scripts/suspended_tests.py rust Cargo.toml
 
       - name: Run Rust documentation tests
         run: cargo test --locked --doc
 
       - name: Enforce coverage threshold
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && steps.execution.outputs.state == 'enabled'
         run: cargo llvm-cov --locked --all-targets --fail-under-lines 80
-
-      - name: Build release binary
-        run: cargo build --locked --release
 
       # vv-rocket is a separate workspace so the vv-lab source hash and M1-M7 outputs stay unchanged.
       # Its pinned trace hashes make this step the cross-platform determinism check.
@@ -79,7 +98,7 @@ jobs:
         run: |
           cargo fmt --manifest-path crates/vv-rocket/Cargo.toml -- --check
           cargo clippy --locked --manifest-path crates/vv-rocket/Cargo.toml --all-targets -- -D warnings
-          cargo test --locked --manifest-path crates/vv-rocket/Cargo.toml
+          python scripts/suspended_tests.py rust crates/vv-rocket/Cargo.toml
           cargo build --locked --release --manifest-path crates/vv-rocket/Cargo.toml
 
       # vv-ascent (M17) is its own workspace too: its reference, independent and mission tests
@@ -88,7 +107,7 @@ jobs:
         run: |
           cargo fmt --manifest-path crates/vv-ascent/Cargo.toml -- --check
           cargo clippy --locked --manifest-path crates/vv-ascent/Cargo.toml --all-targets -- -D warnings
-          cargo test --locked --manifest-path crates/vv-ascent/Cargo.toml
+          python scripts/suspended_tests.py rust crates/vv-ascent/Cargo.toml
           cargo build --locked --release --manifest-path crates/vv-ascent/Cargo.toml
 
       # vv-exec (M12) is its own workspace and links vv-rocket as a library. Its tests include the
@@ -97,18 +116,21 @@ jobs:
         run: |
           cargo fmt --manifest-path exec/Cargo.toml -- --check
           cargo clippy --locked --manifest-path exec/Cargo.toml --all-targets -- -D warnings
-          cargo test --locked --manifest-path exec/Cargo.toml
+          python scripts/suspended_tests.py rust exec/Cargo.toml
+          cargo build --locked --release --manifest-path exec/Cargo.toml
 
       # M13: rerun both bundled investigations from their claims on this platform, recompute them
       # from scratch, and require the findings to match the committed evidence byte for byte, apart
       # from the vv-rocket source hash when only that source changed (scripts/compare_investigation.py).
       - name: Reproduce the M13 investigations and compare them with the committed evidence
+        if: steps.execution.outputs.state == 'enabled'
         shell: bash
         run: |
-          cargo build --locked --release --manifest-path exec/Cargo.toml
+          # The two bundled claims are the Discovery Lab claims: unprotected seeds, run under the product
+          # policy (exec/src/policy.rs), which marks the output as an exploratory product run.
           for c in corridor-noise g3-onset; do
-            exec/target/release/vv-exec investigate exec/claims/m13/$c.json --output exec/target/m13-ci/$c
-            exec/target/release/vv-exec investigate-verify exec/target/m13-ci/$c > exec/target/m13-ci/$c-verify.json
+            exec/target/release/vv-exec investigate exec/claims/m13/$c.json --output exec/target/m13-ci/$c --policy product
+            exec/target/release/vv-exec investigate-verify exec/target/m13-ci/$c --policy product > exec/target/m13-ci/$c-verify.json
             # Byte-identical, or identical apart from the vv-rocket source hash (see the script).
             python scripts/compare_investigation.py exec/target/m13-ci/$c docs/evidence/m13/$c/investigation.json
           done
@@ -118,19 +140,45 @@ jobs:
         run: cargo audit --file exec/Cargo.lock
 
       - name: Enforce vv-rocket coverage threshold
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && steps.execution.outputs.state == 'enabled'
         run: cargo llvm-cov --locked --manifest-path crates/vv-rocket/Cargo.toml --all-targets --fail-under-lines 80
 
       - name: Test Python campaign and minimizer
         env:
           VV_LAB_BINARY: target/release/vv-lab${{ matrix.exe_suffix }}
-        run: python -m unittest discover -s tests -p "test_*.py"
+        run: python scripts/suspended_tests.py python
+
+      # Not a pass: each listed test must stop at a refusal of the guard. One that passes, or fails for
+      # another reason, does not belong in the list and fails this step.
+      - name: Confirm that the guard is what stops every suspended test
+        if: steps.execution.outputs.state == 'suspended'
+        env:
+          VV_LAB_BINARY: target/release/vv-lab${{ matrix.exe_suffix }}
+        run: |
+          for manifest in Cargo.toml crates/vv-rocket/Cargo.toml crates/vv-ascent/Cargo.toml exec/Cargo.toml; do
+            python scripts/suspended_tests.py rust $manifest --confirm-refused
+          done
+          python scripts/suspended_tests.py python --confirm-refused
+
+      - name: Require an empty list of suspended tests
+        if: steps.execution.outputs.state == 'enabled'
+        run: |
+          python -c "import json; d = json.load(open('tests/suspended.json', encoding='utf-8')); assert not d['python'] and not any(t for m in d['rust'].values() for t in m.values()), 'execution is enabled: empty tests/suspended.json so that every test runs'"
+
+      - name: Report the scientific checks that did not run
+        if: steps.execution.outputs.state == 'suspended'
+        run: |
+          checks="coverage thresholds; M13 investigations against the evidence; M7 locking without skips; M3 minimisation and replays; deterministic, M3, M4, M9 and M9.1 campaigns; seeded minimisation and replay; Linux and Windows output comparison"
+          echo "::warning title=Scientific checks not run::NOT RUN, execution is suspended: $checks"
+          echo "- NOT RUN (scientific execution is suspended): $checks" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Check M14 benchmark cases against their sources
         run: python scripts/m14_cases.py --check
       - name: Check M13 claim base cases against their source
         run: python scripts/m13_cases.py --check
 
       - name: Exercise M7 cross-process locking and publication without skips
+        if: steps.execution.outputs.state == 'enabled'
         working-directory: tests
         run: |
           python -c "import sys; print('lock backend:', 'msvcrt.locking' if sys.platform == 'win32' else 'fcntl.flock')"
@@ -138,40 +186,49 @@ jobs:
           if grep -n "skipped" "$RUNNER_TEMP/m7-tests.log"; then echo "M7 tests were skipped"; exit 1; fi
 
       - name: Minimize the M3 actuator stop failure
+        if: steps.execution.outputs.state == 'enabled'
         env:
           VV_LAB_BINARY: target/release/vv-lab${{ matrix.exe_suffix }}
         run: python scripts/m3_minimize_failure.py scenarios/m3/nominal-stop.json --contracts scenarios/m3/contracts-stop.json --actuator scenarios/m3/actuator-continued-stop.json --contract-id stop_response --seed 42 --output runs/m3-stop-counterexample --max-candidates 8 --time-budget-seconds 30
 
       - name: Replay the original and reduced M3 artifacts
+        if: steps.execution.outputs.state == 'enabled'
         run: |
           target/release/vv-lab${{ matrix.exe_suffix }} replay runs/m3-stop-counterexample/original/events.json
           target/release/vv-lab${{ matrix.exe_suffix }} replay runs/m3-stop-counterexample/reduced/events.json
 
       - name: Run deterministic scenario campaign
+        if: steps.execution.outputs.state == 'enabled'
         run: python scripts/run_campaign.py --binary target/release/vv-lab${{ matrix.exe_suffix }} --suite all --variants standard,short-stall,fault-stress --seeds 42,1337 --max-runs 256 --max-cases 80 --max-artifact-bytes 67108864 --time-budget-seconds 120 --output-root runs/ci-${{ runner.os }}
 
       - name: Run bounded M3 verification campaign
+        if: steps.execution.outputs.state == 'enabled'
         run: python scripts/run_campaign.py --binary target/release/vv-lab${{ matrix.exe_suffix }} --suite m3 --seeds 42,1337,2026 --max-runs 90 --max-cases 30 --max-artifact-bytes 67108864 --time-budget-seconds 120 --output-root runs/ci-m3-${{ runner.os }}
 
       - name: Run bounded M4 controller evaluation campaign
+        if: steps.execution.outputs.state == 'enabled'
         run: python scripts/m4_campaign.py --binary target/release/vv-lab${{ matrix.exe_suffix }} --seeds 42,1337,2026 --max-invocations 90 --max-pairs 30 --max-artifact-bytes 67108864 --time-budget-seconds 120 --output-root runs/ci-m4-${{ runner.os }}
 
       - name: Run reduced bounded M9 landing campaign
+        if: steps.execution.outputs.state == 'enabled'
         run: python scripts/m9_campaign.py --binary crates/vv-rocket/target/release/vv-rocket${{ matrix.exe_suffix }} --seeds 1000,1001 --faults nominal,altimeter_bias,thrust_loss --max-runs 100 --max-artifact-bytes 67108864 --time-budget-seconds 120 --output-root runs/ci-m9-${{ runner.os }}
 
       - name: Run reduced bounded M9.1 acceptance campaign
+        if: steps.execution.outputs.state == 'enabled'
         run: python scripts/m91_campaign.py --binary crates/vv-rocket/target/release/vv-rocket${{ matrix.exe_suffix }} --seeds 2000,2001 --scenarios nominal,gnss_bias,gnss_dropout --policies robust,guarded,baseline_guarded --max-runs 100 --max-artifact-bytes 67108864 --time-budget-seconds 120 --output-root runs/ci-m91-${{ runner.os }}
 
       - name: Minimize the seeded natural sensor fault
+        if: steps.execution.outputs.state == 'enabled'
         env:
           VV_LAB_BINARY: target/release/vv-lab${{ matrix.exe_suffix }}
         run: python scripts/minimize_failure.py scenarios/m2/g-zone-fault.json --seed 42 --output runs/ci-minimized --max-candidates 80 --time-budget-seconds 30
 
       - name: Replay the minimized event artifact
+        if: steps.execution.outputs.state == 'enabled'
         run: target/release/vv-lab${{ matrix.exe_suffix }} replay runs/ci-minimized/final/events.json
 
       - name: Upload campaign artifacts
-        if: always()
+        if: always() && steps.execution.outputs.state == 'enabled'
         uses: actions/upload-artifact@v4
         with:
           name: ${{ runner.os }}-campaign
@@ -190,6 +247,7 @@ jobs:
   compare-platform-output:
     name: Compare canonical Linux and Windows outputs
     needs: check
+    if: needs.check.outputs.execution == 'enabled'
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -227,6 +285,11 @@ jobs:
           toolchain: "1.99.0"
           components: clippy, rustfmt
 
+      - name: Install Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
       - name: Build vv-lab for the ground-vehicle host tests
         run: cargo build --locked --release --bin vv-lab
 
@@ -238,15 +301,26 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo clippy --manifest-path desktop/Cargo.toml --locked --all-targets -- -D warnings
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo test --manifest-path desktop/Cargo.toml --locked
+          python scripts/suspended_tests.py rust desktop/Cargo.toml
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $state = python scripts/suspended_tests.py state --binary target/release/vv-lab.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($state -eq "suspended") { python scripts/suspended_tests.py rust desktop/Cargo.toml --confirm-refused }
 
   installer:
     # Clean-checkout build of the Windows installer with desktop/build.ps1, then a silent per-user
-    # install and the real-window UI test against the installed application. The installer, its
+    # install and the real-window UI test against the installed application, once for each released
+    # identity: the standard Studio and the Preview that installs next to it. The installer, its
     # SHA-256 and the UI test screenshots are uploaded as artifacts.
-    name: installer (windows-latest)
+    name: installer ${{ matrix.artifact }} (windows-latest)
     runs-on: windows-latest
     timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { artifact: vv-lab-studio, product: VV Lab Studio, exe: vv-studio.exe, switches: "-Release" }
+          - { artifact: vv-lab-studio-preview, product: VV Lab Studio Preview, exe: vv-studio-preview.exe, switches: "-Release -SideBySide" }
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -257,6 +331,11 @@ jobs:
           toolchain: "1.99.0"
           components: clippy, rustfmt
 
+      - name: Install Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
       - name: Install Node.js
         uses: actions/setup-node@v4
         with:
@@ -266,7 +345,7 @@ jobs:
 
       - name: Build the domain hosts, the studio and the NSIS installer
         shell: pwsh
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File desktop/build.ps1
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File desktop/build.ps1 ${{ matrix.switches }}
 
       - name: Record the installer and its SHA-256
         id: installer
@@ -280,13 +359,14 @@ jobs:
           "path=$($setup.FullName)" >> $env:GITHUB_OUTPUT
 
       - name: Install silently for the current user
+        id: installed
         shell: pwsh
         run: |
           $p = Start-Process -FilePath "${{ steps.installer.outputs.path }}" -ArgumentList "/S" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "installer exit code $($p.ExitCode)" }
-          $root = Join-Path $env:LOCALAPPDATA "VV Lab Studio"
+          $root = Join-Path $env:LOCALAPPDATA "${{ matrix.product }}"
           $expected = @(
-            "vv-studio.exe", "uninstall.exe",
+            "${{ matrix.exe }}", "uninstall.exe",
             "domains/rocket-landing/domain.json", "domains/rocket-landing/vv-domain-rocket.exe",
             "domains/ground-vehicle/domain.json", "domains/ground-vehicle/vv-domain-ground.exe", "domains/ground-vehicle/vv-lab.exe",
             "domains/reference-oscillator/domain.json", "domains/reference-oscillator/vv-domain-reference.exe",
@@ -301,41 +381,56 @@ jobs:
             $text = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($_.FullName))
             if ($text -match "(?i)vcruntime140\.dll") { throw "$($_.Name) imports VCRUNTIME140.dll" }
           }
-          # Headless self-test of the installed application (GUI subsystem: wait for the process).
+          # Headless self-test of the installed application (GUI subsystem: wait for the process). It
+          # flies the first demonstration of every domain, so a suspended build must refuse it.
+          $state = python scripts/suspended_tests.py state --binary (Join-Path $root "domains/ground-vehicle/vv-lab.exe")
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "state=$state" >> $env:GITHUB_OUTPUT
           $report = Join-Path $env:RUNNER_TEMP "self-test.json"
-          $t = Start-Process -FilePath (Join-Path $root "vv-studio.exe") -ArgumentList "--self-test", "`"$report`"" -Wait -PassThru
-          Get-Content $report
-          if ($t.ExitCode -ne 0) { throw "self-test failed with exit code $($t.ExitCode)" }
+          $said = Join-Path $env:RUNNER_TEMP "self-test.txt"
+          $t = Start-Process -FilePath (Join-Path $root "${{ matrix.exe }}") -ArgumentList "--self-test", "`"$report`"" -Wait -PassThru -RedirectStandardError $said
+          if ($state -eq "suspended") {
+            if ($t.ExitCode -ne 3 -or (Test-Path $report) -or -not (Select-String -Path $said -SimpleMatch "execution suspended" -Quiet)) {
+              throw "a suspended build must refuse the self-test: exit code $($t.ExitCode)"
+            }
+            $line = "NOT RUN (scientific execution is suspended): self-test and UI journeys of the installed application. Its refusal was checked."
+            Write-Host "::warning title=Installed application not exercised::$line"
+            "- $line" >> $env:GITHUB_STEP_SUMMARY
+          } else {
+            Get-Content $report
+            if ($t.ExitCode -ne 0) { throw "self-test failed with exit code $($t.ExitCode)" }
+          }
 
       - name: UI test of the installed application
         # Informational on the hosted runner: there the studio starts and stays up, but WebView2 has
         # not opened its DevTools endpoint, so the test has nothing to drive. The acceptance UI test
         # runs on a desktop machine against the installer artifact of this job (docs/m11-acceptance.md).
+        if: steps.installed.outputs.state == 'enabled'
         continue-on-error: true
         shell: pwsh
         run: |
           $wv = Get-ItemProperty "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" -ErrorAction SilentlyContinue
           Write-Host "WebView2 runtime: $($wv.pv); session: $([Environment]::UserInteractive)"
           python -m pip install --disable-pip-version-check playwright==1.64.1
-          python desktop/studio/tests/ui_smoke.py --exe "$env:LOCALAPPDATA\VV Lab Studio\vv-studio.exe" --domains "" --port 9333 --shots "$env:RUNNER_TEMP\ui-shots"
+          python desktop/studio/tests/ui_smoke.py --exe "$env:LOCALAPPDATA\${{ matrix.product }}\${{ matrix.exe }}" --owner-allow-release-exe --domains "" --port 9333 --shots "$env:RUNNER_TEMP\ui-shots"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python desktop/studio/tests/m15_journeys.py --exe "$env:LOCALAPPDATA\VV Lab Studio\vv-studio.exe" --domains "" --port 9334 --shots "$env:RUNNER_TEMP\ui-shots-m15"
+          python desktop/studio/tests/m15_journeys.py --exe "$env:LOCALAPPDATA\${{ matrix.product }}\${{ matrix.exe }}" --owner-allow-release-exe --domains "" --port 9334 --shots "$env:RUNNER_TEMP\ui-shots-m15"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python desktop/studio/tests/m16_journeys.py --exe "$env:LOCALAPPDATA\VV Lab Studio\vv-studio.exe" --domains "" --environments "" --port 9335 --shots "$env:RUNNER_TEMP\ui-shots-m16"
+          python desktop/studio/tests/m16_journeys.py --exe "$env:LOCALAPPDATA\${{ matrix.product }}\${{ matrix.exe }}" --owner-allow-release-exe --domains "" --environments "" --port 9335 --shots "$env:RUNNER_TEMP\ui-shots-m16"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Uninstall silently
         if: always()
         shell: pwsh
         run: |
-          $u = Join-Path $env:LOCALAPPDATA "VV Lab Studio\uninstall.exe"
+          $u = Join-Path $env:LOCALAPPDATA "${{ matrix.product }}\uninstall.exe"
           if (Test-Path $u) { Start-Process $u -ArgumentList "/S" -Wait }
 
       - name: Upload the installer
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: vv-lab-studio-installer
+          name: ${{ matrix.artifact }}-installer
           path: |
             desktop/target/release/bundle/nsis/*-setup.exe
             desktop/target/release/bundle/nsis/*.sha256
@@ -345,6 +440,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: vv-lab-studio-ui-shots
+          name: ${{ matrix.artifact }}-ui-shots
           path: ${{ runner.temp }}/ui-shots
           if-no-files-found: ignore

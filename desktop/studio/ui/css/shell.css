@@ -1,0 +1,120 @@
+/* M29 shell: the application bar, the pages of a section, and the pieces every page shares. The
+   surfaces and the cream controls come from the Horizonte simulator (see tokens.css). Loaded after
+   the page styles. */
+
+body { grid-template-rows: var(--bar-h) auto auto minmax(0, 1fr); font-size: 13.5px; }
+main { grid-row: 4; }
+::selection { background: var(--accent); color: var(--accent-ink); }
+* { scrollbar-color: var(--rule-strong) transparent; }
+:focus-visible { outline-offset: 2px; border-radius: 4px; }
+[data-theme="dark"] .hero-text :focus-visible, .home-hero :focus-visible { outline-color: #f4efe6; }
+
+/* ------------------------------------------------------------------ bar */
+.appbar { gap: 22px; padding: 0 16px; background: var(--bg-1); }
+.brand { background: none; border: 0; cursor: pointer; padding: 6px 4px; border-radius: 6px; color: inherit; }
+.brand-name { font: 600 16px/1 var(--display); color: var(--fg-1); letter-spacing: 0; }
+.brand-mark { width: 18px; height: 18px; border-color: var(--fg-1); }
+.brand-mark::after { background: var(--fg-1); }
+.nav { flex: 0 1 auto; overflow: visible; gap: 4px; align-items: center; }
+.nav-top, .appbar .nav-btn { height: 34px; padding: 0 14px; border-radius: 17px; font: 500 14.5px/1 var(--display); color: var(--fg-2); }
+.appbar .nav-btn:hover { background: var(--accent-wash); color: var(--fg-1); }
+.appbar .nav-btn[aria-current] { background: var(--accent); color: var(--accent-ink); }
+.appbar .nav-btn[aria-current]::after { content: none; }
+.nav .nav-btn:focus-visible { outline-offset: 2px; }
+.appbar-end { gap: 10px; }
+.kbd-btn { height: 30px; border-radius: 6px; color: var(--fg-2); }
+
+.subnav { grid-row: 2; display: flex; align-items: center; gap: 16px; padding: 0 16px; min-height: 40px; background: var(--bg-1); border-bottom: 1px solid var(--rule); }
+.subnav-set { display: flex; gap: 2px; }
+.sub-btn { height: 40px; padding: 0 12px; background: none; border: 0; cursor: pointer; position: relative; color: var(--fg-2); font: 500 13.5px/1 var(--sans); white-space: nowrap; }
+.sub-btn:hover { color: var(--fg-1); }
+.sub-btn[aria-current="page"] { color: var(--fg-1); font-weight: 600; }
+.sub-btn[aria-current="page"]::after { content: ""; position: absolute; left: 12px; right: 12px; bottom: 0; height: 2px; background: var(--accent); }
+.sub-btn:focus-visible { outline-offset: -4px; }
+.subnav-note { margin: 0 0 0 auto; font-size: 12.5px; color: var(--fg-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+
+/* ------------------------------------------------------------------ shared pieces */
+.btn { height: 32px; padding: 0 13px; }
+.btn-sm, .btn.btn-sm { height: 28px; padding: 0 10px; }
+.btn-lg { height: 44px; padding: 0 20px; font: 600 15.5px/1 var(--display); border-radius: 7px; }
+.btn-primary:hover:not(:disabled) { filter: none; background: color-mix(in srgb, var(--accent) 86%, var(--accent-ink)); border-color: transparent; }
+.btn:active:not(:disabled) { transform: translateY(1px); }
+.input, .select { height: 32px; }
+.select-sm { height: 26px; }
+
+/* What a thing is: a shape and a word. Filled means it answers to you. */
+.ktag { display: inline-flex; align-items: center; gap: 7px; font: 600 12.5px/1.3 var(--sans); color: var(--fg-1); white-space: nowrap; }
+.ktag-mark { width: 10px; height: 10px; flex: none; border: 1.5px solid currentColor; }
+.ktag-live { color: var(--live); }
+.ktag-live .ktag-mark { border-radius: 50%; background: currentColor; }
+.ktag-demo { color: var(--prov-ill); }
+.ktag-demo .ktag-mark { border-style: dashed; border-radius: 50%; }
+.ktag-recorded { color: var(--fg-2); }
+.ktag-recorded .ktag-mark { border: 0; width: 0; height: 0; border-block: 6px solid transparent; border-left: 9px solid currentColor; }
+.ktag-science { color: var(--prov-ctx); }
+.ktag-science .ktag-mark { transform: rotate(45deg) scale(.82); }
+
+.note-off { padding: 12px 14px; border: 1px solid var(--rule-strong); border-radius: 7px; background: var(--bg-2); max-width: 78ch; }
+.note-off b { font-weight: 600; color: var(--fg-1); }
+.note-off p { margin: 3px 0 0; color: var(--fg-2); line-height: 1.5; }
+
+/* The caution about the runs on screen: a row of the shell, outside every view (see main.js). */
+.caution { grid-row: 3; padding: 6px 16px; background: var(--bg-2); border-bottom: 1px solid var(--rule-strong); color: var(--fg-1); font-size: 13px; line-height: 18px; }
+.caution b { font-weight: 600; }
+body:has(> .caution:not([hidden])) { --caution-h: 31px; }
+.one-version { margin: 0 0 6px; color: var(--fg-1); }
+
+/* What a page does not claim, said once at the top of it. */
+.hg-disclaimer { margin: 0; max-width: 78ch; color: var(--fg-1); font-size: 13.5px; line-height: 1.5; }
+
+/* Page headings share one voice. */
+.ml-head h1, .hg-head h1, .at-head h1, .lib-head h1, .lab-head h1, .lab-empty h1, .prep-head h1, .settings > h1, .page-head h1 { font: 600 clamp(26px, 2.3vw, 34px)/1.1 var(--display); letter-spacing: -.01em; text-wrap: balance; }
+.hg-head h1, .at-head h1 { margin-top: 0; }
+.pane-title { text-transform: none; letter-spacing: 0; font: 600 14px/1.25 var(--display); color: var(--fg-2); }
+
+@media (max-width: 1230px) { #platform-status { display: none; } }
+@media (max-width: 1100px) {
+  .appbar { gap: 12px; }
+  .appbar .nav-btn { padding: 0 11px; }
+  .subnav-note { display: none; }
+}
+@media (max-width: 860px) {
+  .brand-name { display: none; }
+  .appbar #open-palette kbd { display: none; }
+  .appbar .nav-btn { padding: 0 9px; font-size: 13.5px; }
+}
+
+/* ------------------------------------------------------------------ pages without a run yet */
+.page { max-width: 1240px; margin: 0 auto; padding: 32px clamp(20px, 4vw, 56px) 48px; display: grid; gap: 22px; }
+.page-head p { margin: 8px 0 0; color: var(--fg-2); font-size: 14.5px; line-height: 1.55; max-width: 70ch; }
+.open-row { width: 100%; display: grid; grid-template-columns: minmax(180px, 280px) minmax(0, 1fr) auto; gap: 4px 24px; align-items: baseline; padding: 14px 8px 14px 0; text-align: left; background: none; border: 0; border-top: 1px solid var(--rule); color: var(--fg-2); cursor: pointer; line-height: 1.45; }
+.open-list li:last-child .open-row { border-bottom: 1px solid var(--rule); }
+.open-row:hover { background: var(--accent-wash); }
+.open-row b { font: 600 16px/1.35 var(--display); color: var(--fg-1); }
+
+/* ------------------------------------------------------------------ recordings */
+.lib { display: flex; flex-direction: column; min-height: 0; }
+.lib-head { align-items: flex-end; justify-content: space-between; padding: 26px clamp(20px, 3vw, 44px) 14px; border: 0; background: none; }
+.lib-title p { margin: 6px 0 0; color: var(--fg-2); max-width: 74ch; font-size: 14px; line-height: 1.5; }
+.lib > .tabs { align-self: stretch; width: 100%; padding: 0 clamp(8px, calc(3vw - 12px), 32px); }
+.tab { padding: 11px 12px 10px; font-size: 13.5px; }
+.tab .count { font-family: inherit; }
+.lib-filters { padding: 10px clamp(20px, 3vw, 44px); }
+.lib-main { flex: 1 1 auto; align-content: start; }
+.lib-table-wrap { padding: 0 clamp(12px, calc(3vw - 8px), 36px) 20px; }
+.lib-table { font-size: 12.5px; }
+.lib-included { padding: 14px clamp(20px, 3vw, 44px) 10px; border-bottom: 1px solid var(--rule); }
+.lib-included h2 { font: 600 15px/1.3 var(--display); margin-bottom: 4px; }
+.lib-included li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; gap: 14px; align-items: center; padding: 4px 0; }
+.lib-play, .lib > .lib-list { padding: 20px clamp(20px, 3vw, 44px) 32px; overflow-y: auto; min-height: 0; flex: 1 1 auto; }
+.lib-play { width: 100%; display: grid; gap: 12px; align-content: start; justify-items: start; }
+.lib-play .recs { width: 100%; gap: 0; }
+.lib-play .rec { grid-template-columns: 148px minmax(0, 1fr) auto auto; gap: 18px; padding: 10px 0; border: 0; border-bottom: 1px solid var(--rule); border-radius: 0; }
+.lib-play .rec-title { font: 600 16px/1.3 var(--display); }
+
+/* ------------------------------------------------------------------ Lab: plain labels, one voice */
+.dl-rail-h, .lab-h, .dl-tile-k { text-transform: none; letter-spacing: 0; font: 600 14px/1.3 var(--display); color: var(--fg-2); }
+.dl-by, .pl-by { margin: 2px 0 0; color: var(--fg-3); font-size: 12.5px; }
+.lab-head .note-off { margin-top: 10px; }
+.prep-head .note-off { margin-top: 8px; }
+@media (max-width: 860px) { .open-row { grid-template-columns: 1fr; } .lib-included li { grid-template-columns: minmax(0, 1fr) auto auto; } .lib-included .ktag { display: none; } }

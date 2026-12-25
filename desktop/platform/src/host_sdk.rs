@@ -1085,6 +1085,10 @@ fn parse_and_validate<H: DomainHost>(host: &H, file: &str) -> Result<RunRequest,
 
 pub fn host_main<H: DomainHost>(host: &H) -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if matches!(args.first().map(String::as_str), Some("run" | "replay")) {
+        eprintln!("{}", crate::stream_guard::EXECUTION_SUSPENDED);
+        return ExitCode::from(3);
+    }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
         ["manifest"] => print_json(&host.manifest()),

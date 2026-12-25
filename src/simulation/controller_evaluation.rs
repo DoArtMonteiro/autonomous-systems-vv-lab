@@ -150,6 +150,7 @@ pub fn source_sha256() -> String {
         ("src/main.rs", include_str!("../main.rs")),
         ("src/model.rs", include_str!("../model.rs")),
         ("src/prng.rs", include_str!("../prng.rs")),
+        ("src/stream_guard.rs", include_str!("../stream_guard.rs")),
         ("src/simulation.rs", include_str!("../simulation.rs")),
         (
             "src/simulation/controller_evaluation.rs",
