@@ -83,8 +83,12 @@ def blocks(output):
 
 
 def start(program, folder, arguments):
+    # `cargo test` names the toolchain for its programs. Without it, a test that builds something lets rustup
+    # follow the rust-toolchain.toml of a dependency and install components in the middle of the build.
+    pinned = re.search(r'^channel *= *"([^"]+)"', (ROOT / "rust-toolchain.toml").read_text("utf-8"), re.M)[1]
     return subprocess.run([program, *arguments], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                          encoding="utf-8", errors="replace", cwd=folder)
+                          encoding="utf-8", errors="replace", cwd=folder,
+                          env={**os.environ, "RUSTUP_TOOLCHAIN": os.environ.get("RUSTUP_TOOLCHAIN") or pinned})
 
 
 def rust(manifest, confirm, listed):
