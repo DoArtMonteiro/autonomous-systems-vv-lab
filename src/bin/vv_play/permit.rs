@@ -275,7 +275,8 @@ mod tests {
 
     #[test]
     fn resources_without_engine() {
-        let _dirs = Path::new(ROOT)
+        // Uma pasta que existe em qualquer computador; a pasta de dados só existe onde há sessões.
+        let _dirs = Path::new(env!("CARGO_MANIFEST_DIR"))
             .ancestors()
             .map(pin_directory)
             .collect::<Result<Vec<_>, _>>()

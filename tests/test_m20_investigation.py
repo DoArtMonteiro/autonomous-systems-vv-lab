@@ -24,10 +24,10 @@ SRC_OLD = "12b276cb182b62ee3ecda602fe5f82edec2f40163afddaa12513fdc54edcbc05"
 # The simulator that M20 refers to, as committed. The working tree has carried the random-stream guard since then.
 REFERENCE = "bec7b3f"
 HISTORICAL_SOURCE = "295a45b26370e0390294b5a1cdbe975e7b8d0b77cbb7e07d4c2fae76a8612976"
-GUARDED_SOURCE = "99bac2b393a33ef21803e3b025ae23d5ce4857701ea6d2cc55ceccb97e0f99e6"
+GUARDED_SOURCE = "35e06ae08fec8ac07488a26bb0c1c8abb4940af37c7e57a9b7dafbc74466a0e1"
 # The vv-lab library of the M6 evidence, which M13 and M14 also cite. src/bin/vv-repair/unit_tests.rs pins both.
 HISTORICAL_LAB_SOURCE = "620f76031548075a66a2e4117956a29d1b63d846263b4aed224b74e2e2501f6b"
-GUARDED_LAB_SOURCE = "14dd54798dc7933341b783321c530852dce1372bca11693b2c444652ce3cb35b"
+GUARDED_LAB_SOURCE = "670ed613a19eec86b64f123fceca8ccccb49d8a205faf9b934d9308567da9fe1"
 ROCKET = ("crates/vv-rocket/src/lib.rs", "crates/vv-rocket/src")
 LAB = ("src/simulation/controller_evaluation.rs", "src/simulation")
 FROZEN = ("src/lib.rs", "src/main.rs", "src/engine.rs", "src/prng.rs", "src/actuator.rs", "src/simulation",
@@ -345,7 +345,7 @@ class StaticChecks(unittest.TestCase):
         self.assertEqual(self.source_hash(self.reference, LAB), HISTORICAL_LAB_SOURCE)
 
     def test_the_guarded_simulator_has_its_own_identity(self):
-        # The current source carries the random-stream guard, so it must not pass for the historical one.
+        # The current source carries the random-stream guard and a patched serde_json, so it must not pass for the historical one.
         def read(path):
             return (ROOT / path).read_bytes().replace(b"\r\n", b"\n")
         self.assertEqual(self.source_hash(read), GUARDED_SOURCE)
@@ -353,8 +353,8 @@ class StaticChecks(unittest.TestCase):
         self.assertEqual(self.source_hash(read, LAB), GUARDED_LAB_SOURCE)
         self.assertNotEqual(GUARDED_LAB_SOURCE, HISTORICAL_LAB_SOURCE)
 
-    def test_the_guarded_simulator_differs_from_the_reference_only_by_the_reviewed_guard(self):
-        # Compatibility: applying the reviewed guard edits to the reference gives the current files, and nothing else moved.
+    def test_the_guarded_simulator_differs_from_the_reference_only_by_the_reviewed_changes(self):
+        # Compatibility: applying the reviewed edits (the guard and the serde_json 1.0.157 security update) to the reference gives the current files, and nothing else moved.
         try:
             r = subprocess.run(["git", "-C", str(ROOT), "-c", "core.quotepath=false", "diff", "--no-color", "--no-ext-diff",
                                 "--no-renames", "--diff-algorithm=myers", "-U1", REFERENCE, "--", *FROZEN],

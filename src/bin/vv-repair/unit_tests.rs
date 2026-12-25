@@ -15,7 +15,7 @@ const CANONICAL_SOURCE_SHA256: &str =
 /// Hash da biblioteca atual, que inclui a proteção dos fluxos aleatórios. A referência acima
 /// identifica a biblioteca que produziu a evidência e não muda.
 const GUARDED_SOURCE_SHA256: &str =
-    "14dd54798dc7933341b783321c530852dce1372bca11693b2c444652ce3cb35b";
+    "670ed613a19eec86b64f123fceca8ccccb49d8a205faf9b934d9308567da9fe1";
 
 const SCENARIO: &str = include_str!("../../../scenarios/m3/nominal-stop.json");
 const CONTRACTS: &str = include_str!("../../../scenarios/m3/contracts-nominal.json");

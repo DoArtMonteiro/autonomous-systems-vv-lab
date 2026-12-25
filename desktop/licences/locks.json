@@ -1,5 +1,5 @@
 {
-  "desktop/Cargo.toml": "0553b4d17a46410f2c5962e32b8d01c0cb684788845ea5cfdb6b41a5155cbb0f",
-  "exec/Cargo.toml": "20508e342e406e76a24a8fb7d09bd2486326b78eae44c07434b42b8946b6bca1",
-  "Cargo.toml": "ab6f0447e027115a05c64182323bd54bbdb45e9b56cf59ade020bd601bff36ba"
+  "desktop/Cargo.toml": "0caa1e7a903851e4ec70b1ee8a72f906ca92827230d0c76627bdd0309f07b931",
+  "exec/Cargo.toml": "db4e0d5a087498bf1936f3f880bb513471a19251f61703303bdfcf291cb004f7",
+  "Cargo.toml": "a11c5e05f46d371634ddbd4f7c69c86d2a21b7e399bbdc5a9441fcaa9f9a9368"
 }
