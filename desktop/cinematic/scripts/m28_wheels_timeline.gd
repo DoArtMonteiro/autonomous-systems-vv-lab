@@ -5,13 +5,35 @@ const WHEEL_STEPS := 18000
 const WHEEL_PHASES := ["driver", "cruise", "align", "back", "stuck", "arrived", "tipped"]
 const WHEEL_CAUSES := ["none", "failure", "slope", "edge", "stone", "water"]
 const ROWS := {"place": [3, 1500000], "attitude": [4, 1000100], "velocity": [3, 100000], "spin": [3, 30000],
-	"wheel": [4, 30000], "travel": [4, 40000000], "stroke": [4, 1000], "goal": [2, 1500000]}
-const CELLS := {"speed": 100000, "curve": 1000, "ground": 15, "slip": 1000, "grip": 1000, "grade": 20000, "cross": 20000,
+	"wheel": [4, 60000], "travel": [4, 40000000], "stroke": [4, 1100], "goal": [2, 1500000]}
+const CELLS := {"speed": 100000, "curve": 1000, "ground": 63, "slip": 1000, "grip": 1000, "grade": 20000, "cross": 20000,
 	"sand": 1000, "attempts": 18000}
+
+
+## O corpo muda o nome de alguns acontecimentos; nas lagartas, também o que conta como rodar no lugar.
+var body := ""
 
 
 func steps() -> int:
 	return WHEEL_STEPS
+
+
+## Campos do M31, só nos barcos e no andarilho. Null se forem inválidos.
+func _motion(raw: Dictionary) -> Variant:
+	var found := {}
+	if raw.has("wind"):
+		if not _list(raw.wind, 2, 60000):
+			return null
+		found.wind = Vector3(raw.wind[0], 0.0, -raw.wind[1]) / 1000.0
+	if raw.has("trim"):
+		if not _whole(raw.trim, 1000) or raw.trim < 0:
+			return null
+		found.trim = raw.trim / 1000.0
+	if raw.has("feet"):
+		if not raw.feet is Array or raw.feet.size() != 6 or not raw.feet.all(func(f): return _list(f, 3, 1500000)):
+			return null
+		found.feet = raw.feet.map(_scene)
+	return found
 
 
 ## A cronologia do voo, de que esta deriva, conta como viagem tudo o que não está pousado.
@@ -37,7 +59,8 @@ func read(raw: Variant, light := "day", latency := 0.0) -> Dictionary:
 	if absf(turn.length() / 1e6 - 1.0) > 0.001:
 		return {}
 	var route = _route(raw)
-	if route == null:
+	var motion = _motion(raw)
+	if route == null or motion == null:
 		return {}
 	var state := {"tick": int(raw.tick), "position": _scene(raw.place), "attitude": turn.normalized(), "velocity": _scene(raw.velocity),
 		"spin": Vector3(raw.spin[0], raw.spin[1], raw.spin[2]) / 1000.0, "speed": raw.speed / 1000.0, "curve": raw.curve / 1000.0,
@@ -46,6 +69,7 @@ func read(raw: Variant, light := "day", latency := 0.0) -> Dictionary:
 		"sand": raw.sand / 1000.0, "attempts": int(raw.attempts), "mode": raw.mode, "phase": raw.phase, "cause": raw.cause,
 		"goal": Vector2(raw.goal[0], -raw.goal[1]) / 1000.0, "failed": raw.traction_loss, "light": light, "latency": latency,
 		"route": route, "unreachable": raw.get("unreachable") == true, "pivot": 0.0}
+	state.merge(motion)
 	return _aim(state)
 
 
@@ -61,6 +85,9 @@ func _aim(state: Dictionary) -> Dictionary:
 	state = super._aim(state)
 	state.wheel = (state.wheels[0] + state.wheels[1] + state.wheels[2] + state.wheels[3]) / 4.0
 	state.turn = -state.spin.z
+	# Lagartas em sentidos contrários: roda no lugar, embora a velocidade média seja quase nula.
+	if body == "snowcat":
+		state.pivot = 1.0 if state.wheels[0] * state.wheels[1] < 0.0 and minf(absf(state.wheels[0]), absf(state.wheels[1])) > 0.2 else 0.0
 	return state
 
 
@@ -71,18 +98,28 @@ func append(frame: Dictionary) -> void:
 		var before: Dictionary = frames.back()
 		var labels := _common(before, frame)
 		if before.failed != frame.failed:
-			labels.append("Traction lost" if frame.failed else "Traction restored")
+			labels.append(_failure(frame.failed))
 		if before.phase != frame.phase and frame.phase == "arrived" and asked(frames.size()):
 			events.append({"tick": frames.size(), "kind": "arrived", "miss": Vector2(frame.x, frame.z).distance_to(frame.goal)})
 		if before.phase != frame.phase and frame.phase in ["back", "stuck", "arrived", "tipped"] and (frame.phase != "arrived" or asked(frames.size())):
-			labels.append({"back": "Backing up", "stuck": "No way through", "arrived": "Arrived", "tipped": "Rolled over"}[frame.phase])
+			labels.append({"back": "Backing up", "stuck": "No way through", "arrived": "Arrived", "tipped": _toppled()}[frame.phase])
 		if before.phase == "tipped" and frame.phase != "tipped":
-			labels.append("Righted")
+			labels.append("Picked up" if body == "bike" else "Righted")
 		if before.cause != frame.cause and frame.cause in ["edge", "stone", "water"]:
-			labels.append({"edge": "Edge of the area", "stone": "Hit a rock", "water": "Water's edge"}[frame.cause])
+			labels.append({"edge": "Edge of the area", "stone": "Hit a rock", "water": "Shallow water" if body == "boat" else "Water's edge"}[frame.cause])
 		if not labels.is_empty():
 			marks[frames.size()] = "  ·  ".join(labels)
 	frames.append(frame)
+
+
+func _toppled() -> String:
+	return {"boat": "Capsized", "bike": "Bike down"}.get(body, "Rolled over")
+
+
+func _failure(failed: bool) -> String:
+	if body == "boat":
+		return "Power reduced" if failed else "Power restored"
+	return "Traction lost" if failed else "Traction restored"
 
 
 func at(cursor: float) -> Dictionary:
@@ -113,6 +150,14 @@ func at(cursor: float) -> Dictionary:
 		for i in 4:
 			values.append(lerpf(a[field][i], b[field][i], t))
 		mixed[field] = values
+	for field in ["wind", "trim"]:
+		if a.has(field) and b.has(field):
+			mixed[field] = lerp(a[field], b[field], t)
+	if a.has("feet") and b.has("feet"):
+		var feet := []
+		for i in 6:
+			feet.append((a.feet[i] as Vector3).lerp(b.feet[i], t))
+		mixed.feet = feet
 	return _aim(mixed)
 
 

@@ -6,6 +6,7 @@
 //! basculante e o dirigível.
 mod aero;
 mod craft;
+mod heli;
 mod pilot;
 mod skydive;
 
@@ -77,6 +78,8 @@ pub enum Phase {
     Ascent,
     Transit,
     Final,
+    /// A navegar na água, só no hidroavião.
+    Taxi,
     Landed,
     Tipped,
     Lost,
@@ -113,6 +116,8 @@ pub enum Verdict {
     Crowded,
     /// Recusado: é água, sem margem firme por perto.
     Water,
+    /// Recusado: é terra, e o hidroavião só pousa na água.
+    Land,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -171,6 +176,10 @@ pub struct Frame {
     pub peak: [i64; 4],
     pub lean: i64,
     pub struck: i64,
+    /// Há um pedido ainda a ser planeado, nem aceite nem recusado. Só sai no texto quando é
+    /// verdade, para as gravações sem ele ficarem iguais.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub planning: bool,
 }
 
 #[derive(Deserialize)]
@@ -236,6 +245,8 @@ pub struct Flight {
     dive: skydive::Dive,
     flaps: f64,
     nose: V,
+    /// Rotação do rotor do helicóptero, em fração da nominal.
+    whirling: f64,
     airborne: bool,
     /// Motor cortado depois do pouso. Só um comando novo o volta a ligar.
     shut: bool,
@@ -342,6 +353,7 @@ fn suitable(
         let (reach, rise) = match craft {
             Craft::Dirigivel => ([7.0, 12.0], 2.2),
             Craft::Garca => ([5.0, 7.5], 2.2),
+            Craft::Libelinha => ([4.0, 6.0], 1.8),
             _ => return true,
         };
         (0..8).all(|i| {
@@ -520,6 +532,7 @@ impl Flight {
             dive: skydive::Dive::Off,
             flaps: 0.0,
             nose: V(0.0, -1.0, 0.0),
+            whirling: 1.0,
             airborne: !grounded,
             shut: grounded,
             calm: 0,
@@ -564,6 +577,9 @@ impl Flight {
 
     fn full_thrust(&self) -> f64 {
         let full = self.build.thrust * (self.build.dry + self.build.fuel) * self.gravity;
+        if self.craft == Craft::Libelinha {
+            return full * self.whirling * self.whirling;
+        }
         if self.failed { full * FAILED } else { full }
     }
 
@@ -712,7 +728,9 @@ impl Flight {
         let (across, along) = self.build.gyration;
         let inertia = V(mass * across, mass * across, mass * along);
         let ship = self.craft == Craft::Dirigivel;
-        let powered = self.fuel > 0.0;
+        // Em autorrotação o rotor trabalha com a energia que guardou, sem gastar combustível.
+        let coasting = self.unpowered();
+        let powered = self.fuel > 0.0 || coasting;
         let (thrust, pushed, burn) = if ship {
             let wanted = if powered { self.wanted } else { V::default() };
             self.push = self.push + (wanted - self.push) * (DT / 0.6);
@@ -739,7 +757,9 @@ impl Flight {
             }
             self.trim();
             let thrust = self.throttle * self.full_thrust();
+            self.whirl(thrust, DT);
             let burn = match self.build.rotor {
+                Some(_) if coasting => 0.0,
                 Some(rotor) => self.build.fuel * thrust / (mass * self.gravity * rotor.endurance),
                 None => thrust / EXHAUST,
             };
@@ -1010,7 +1030,8 @@ impl Flight {
     /// Ângulo das naceles ou da força das ventoinhas, em milésimos de um ângulo reto.
     fn tilt(&self) -> i64 {
         let (ahead, up) = match self.craft {
-            // No Gannet é a abertura dos flapes.
+            // No helicóptero é a rotação do rotor e no Gannet a abertura dos flapes.
+            Craft::Libelinha => return (self.whirling * 1e3).round().min(1000.0) as i64,
             Craft::Gannet => return (self.flaps * 1e3).round() as i64,
             Craft::Garca => self.nacelle,
             Craft::Dirigivel if self.throttle > 0.02 => (
@@ -1031,6 +1052,7 @@ impl Flight {
         let row = |v: V, k: f64| [v.0, v.1, v.2].map(|c| (c * k).round() as i64);
         let Q(w, V(x, y, z)) = self.attitude;
         Frame {
+            planning: false,
             tick: self.tick,
             place: row(self.place, 1e3),
             attitude: [w, x, y, z].map(|c| (c * 1e6).round() as i64),

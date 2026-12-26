@@ -35,5 +35,12 @@ static func points(world: String) -> Dictionary:
 		return {}
 	var raw: Dictionary = all.get("worlds", all)[world]
 	var place := func(p: Array) -> Vector2: return Vector2(p[0], -p[1]) / 1000.0
-	return {"gates": raw.gates.map(place), "summit": [place.call(raw.summit)], "survey": raw.survey.map(place),
+	var found := {"gates": raw.gates.map(place), "summit": [place.call(raw.summit)], "survey": raw.survey.map(place),
 		"water": raw.get("water", [])}
+	# Só nos mundos navegáveis: ancoradouro, portas de boias e locais de amaragem.
+	if raw.has("moor"):
+		found.moor = place.call(raw.moor)
+	for key in ["sea_gates", "sea_survey"]:
+		if raw.has(key):
+			found[key] = raw[key].map(place)
+	return found

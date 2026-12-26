@@ -3,7 +3,18 @@
 
 use crate::contract::SeedPolicy;
 
+/// What any run or replay needs: the domain's own policy and the authorisation of the streams
+/// that the seed would open.
 pub fn check_seed(policy: &SeedPolicy, seed: u64) -> Result<(), String> {
+    check_range(policy, seed)?;
+    crate::stream_guard::check_seed(seed)?;
+    Ok(())
+}
+
+/// The domain's own policy alone: its seed range and its protected ranges. It says nothing about
+/// random streams, so it is only for what draws no word: saving a scenario and packaging a stored
+/// run without recomputing it.
+pub fn check_range(policy: &SeedPolicy, seed: u64) -> Result<(), String> {
     if seed < policy.min || seed > policy.max {
         return Err(format!(
             "seed {seed} is outside the range of this domain ({} to {})",
@@ -18,7 +29,6 @@ pub fn check_seed(policy: &SeedPolicy, seed: u64) -> Result<(), String> {
             ));
         }
     }
-    crate::stream_guard::check_seed(seed)?;
     Ok(())
 }
 
@@ -46,6 +56,22 @@ mod tests {
         assert!(check_seed(&p, 3099).is_err());
         assert!(check_seed(&p, 2999).is_ok());
         assert!(check_seed(&p, 3100).is_ok());
+    }
+
+    #[test]
+    fn the_domain_policy_alone_refuses_protected_and_out_of_range_seeds() {
+        let p = policy();
+        for seed in [3000, 3099, 10_001] {
+            assert!(check_range(&p, seed).is_err(), "{seed}");
+        }
+        for seed in [2999, 3100] {
+            assert!(check_range(&p, seed).is_ok(), "{seed}");
+            // What runs or replays also asks for the streams, whatever they answer.
+            assert_eq!(
+                check_seed(&p, seed),
+                crate::stream_guard::check_seed(seed).map_err(String::from)
+            );
+        }
     }
 
     #[test]

@@ -19,9 +19,9 @@ use crate::host_sdk::{
     EARLIER_BUILD_AGREEMENT_CHECK, EARLIER_BUILD_FLAG, MAX_RECORD_BYTES, hash_artifacts,
     read_bounded,
 };
-use crate::library::{Library, META_SCHEMA, RunMeta, now_utc, summary_of};
-use crate::seeds::check_seed;
-use crate::validate::normalise;
+use crate::library::{Library, META_SCHEMA, RunMeta, SavedScenario, now_utc, summary_of};
+use crate::seeds::{check_range, check_seed};
+use crate::validate::{normalise, normalise_for_saving};
 
 pub const MAX_COMPARE: usize = 8;
 const MAX_PARALLEL: usize = 4;
@@ -228,9 +228,9 @@ impl Platform {
         Ok((entry, catalog))
     }
 
-    /// Seed guard, generic validation, then the host validation. Nothing runs before this passes.
-    pub fn validate(&self, request: &RunRequest) -> Result<RunRequest, PlatformError> {
-        let (entry, catalog) = self.entry(&request.domain)?;
+    /// The domain a request names, if it is installed and offers runs.
+    fn runnable(&self, id: &str) -> Result<(&DomainEntry, &DomainCatalog), PlatformError> {
+        let (entry, catalog) = self.entry(id)?;
         let manifest = &entry.found.manifest;
         if !manifest.capabilities.iter().any(|c| c == "run") {
             return Err(PlatformError::Invalid(format!(
@@ -238,6 +238,38 @@ impl Platform {
                 manifest.id
             )));
         }
+        Ok((entry, catalog))
+    }
+
+    /// Saves a scenario; nothing is stored unless every request is accepted. While this build may
+    /// not run, a request is checked against the manifest and the catalogue only: the host is not
+    /// called and no random word is drawn. Running it goes through [`Platform::validate`].
+    pub fn save_scenario(
+        &self,
+        name: &str,
+        notes: &str,
+        requests: Vec<RunRequest>,
+    ) -> Result<SavedScenario, PlatformError> {
+        let suspended = crate::stream_guard::check_execution().is_err();
+        for request in &requests {
+            if suspended {
+                let (entry, catalog) = self.runnable(&request.domain)?;
+                let manifest = &entry.found.manifest;
+                check_range(&manifest.seeds, request.seed).map_err(PlatformError::Protected)?;
+                normalise_for_saving(manifest, catalog, request).map_err(PlatformError::Invalid)?;
+            } else {
+                self.validate(request)?;
+            }
+        }
+        self.library
+            .save_scenario(name, notes, requests)
+            .map_err(io)
+    }
+
+    /// Seed guard, generic validation, then the host validation. Nothing runs before this passes.
+    pub fn validate(&self, request: &RunRequest) -> Result<RunRequest, PlatformError> {
+        let (entry, catalog) = self.runnable(&request.domain)?;
+        let manifest = &entry.found.manifest;
         check_seed(&manifest.seeds, request.seed).map_err(PlatformError::Protected)?;
         let normal = normalise(manifest, catalog, request).map_err(PlatformError::Invalid)?;
         let work = self.library.staging().map_err(io)?;
@@ -417,24 +449,9 @@ impl Platform {
             .run_dir(run_id)
             .map_err(PlatformError::Invalid)?;
         let (entry, _) = self.entry(&record.domain.id)?;
-        let mut checks = Vec::new();
-        let stored_request: Option<RunRequest> = read_bounded(&dir.join(REQUEST_FILE), 64 * 1024)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok());
-        checks.push(ReplayCheck {
-            name: "request.json equals the request inside record.json".into(),
-            pass: stored_request.as_ref() == Some(&record.request),
-            detail: String::new(),
-        });
         let guard = check_seed(&entry.found.manifest.seeds, record.request.seed);
-        checks.push(ReplayCheck {
-            name: "the stored seed is allowed by the seed policy".into(),
-            pass: guard.is_ok(),
-            detail: guard.err().unwrap_or_default(),
-        });
-        // meta.json is what the Library shows; it must say what record.json says, and the run id
-        // must be the identity of the stored request under the host build that produced it.
         let meta = self.library.read_meta(run_id);
+        let mut checks = stored_checks(run_id, &dir, &record, guard, &meta);
         // A run stored by another host build may no longer reproduce byte for byte (see
         // `host_sdk::replay_earlier_build`). The strict replay always runs first and decides
         // alone when it passes; the earlier-build replay is only a fallback for a run it rejects,
@@ -443,37 +460,11 @@ impl Platform {
         // advisory. What protects against edited files is the recomputation the fallback performs
         // (verdicts both ways, telemetry, events, the native verdict flags), not this condition.
         let other_build = matches!(&meta, Ok(m) if m.host_sha256 != entry.host_sha256);
-        let (summary_ok, id_ok, build) = match &meta {
-            Ok(m) => {
-                let identity = serde_json::json!({
-                    "domain": record.request.domain,
-                    "host_sha256": m.host_sha256,
-                    "request": record.request,
-                });
-                let id = sha256_hex(&canonical_bytes(&identity))[..16].to_owned();
-                (
-                    m.summary == summary_of(&record),
-                    m.run_id == run_id && id == run_id,
-                    if m.host_sha256 == entry.host_sha256 {
-                        String::new()
-                    } else {
-                        "recomputed by a different host build than the one that produced the run"
-                            .to_string()
-                    },
-                )
-            }
-            Err(_) => (false, false, String::new()),
-        };
-        checks.push(ReplayCheck {
-            name: "meta.json summary equals the summary of record.json".into(),
-            pass: summary_ok,
-            detail: meta.as_ref().err().cloned().unwrap_or_default(),
-        });
-        checks.push(ReplayCheck {
-            name: "the run id is the identity of the stored request and host build".into(),
-            pass: id_ok,
-            detail: build,
-        });
+        // The detail of the last check, the run id.
+        if other_build && let Some(id) = checks.last_mut() {
+            id.detail =
+                "recomputed by a different host build than the one that produced the run".into();
+        }
         // A protected seed is never recomputed, even from a stored run.
         let mut earlier_build = false;
         if checks.iter().all(|c| c.pass) {
@@ -518,15 +509,20 @@ impl Platform {
     /// Replays the run, then asks `choose` for the destination, giving it the file name the
     /// package gets by default (it carries the replay status, see [`evidence::file_name`]), so a
     /// save dialog and the default export name a package the same way. `choose` returning `None`
-    /// cancels: nothing is written and this returns `Ok(None)`.
+    /// cancels: nothing is written and this returns `Ok(None)`. A build that may not run does not
+    /// replay: it packages the stored files after the checks that need no host, marked
+    /// [`NOT_RECOMPUTED`], and refuses if one of them fails.
     pub fn export_evidence_with(
         &self,
         run_id: &str,
         choose: impl FnOnce(&str) -> Option<PathBuf>,
     ) -> Result<Option<PathBuf>, PlatformError> {
-        crate::stream_guard::check_execution().map_err(|why| PlatformError::Invalid(why.into()))?;
         let record = self.record(run_id)?;
-        let replay = self.replay(run_id)?;
+        let replay = if crate::stream_guard::check_execution().is_ok() {
+            self.replay(run_id)?
+        } else {
+            self.stored_report(run_id, &record)?
+        };
         let dir = self
             .library
             .run_dir(run_id)
@@ -539,6 +535,119 @@ impl Platform {
         crate::library::write_atomic(&path, &bytes).map_err(io)?;
         Ok(Some(path))
     }
+
+    /// The integrity checks of a stored run that need no host, for a package that says the results
+    /// were not recomputed. Any failed check refuses the package. Nothing records a hash of
+    /// record.json itself, so this is not a verification of its contents.
+    fn stored_report(
+        &self,
+        run_id: &str,
+        record: &RunRecord,
+    ) -> Result<ReplayReport, PlatformError> {
+        let dir = self
+            .library
+            .run_dir(run_id)
+            .map_err(PlatformError::Invalid)?;
+        let (entry, _) = self.entry(&record.domain.id)?;
+        let range = check_range(&entry.found.manifest.seeds, record.request.seed);
+        let meta = self.library.read_meta(run_id);
+        let mut checks = stored_checks(run_id, &dir, record, range, &meta);
+        // The seed policy above is the one of the domain the record names.
+        checks.push(ReplayCheck {
+            name: "the record names the domain of its request".into(),
+            pass: record.domain.id == record.request.domain,
+            detail: String::new(),
+        });
+        let artifacts = match hash_artifacts(&dir) {
+            Ok(found) if found == record.provenance.artifacts => Ok(()),
+            Ok(_) => Err("a file is missing, added or changed".to_string()),
+            Err(e) => Err(e),
+        };
+        checks.push(ReplayCheck {
+            name: "stored artifacts match the hashes in record.json".into(),
+            pass: artifacts.is_ok(),
+            detail: artifacts.err().unwrap_or_default(),
+        });
+        let failures: Vec<String> = checks
+            .iter()
+            .filter(|c| !c.pass)
+            .map(|c| {
+                if c.detail.is_empty() {
+                    c.name.clone()
+                } else {
+                    format!("{} ({})", c.name, c.detail)
+                }
+            })
+            .collect();
+        if !failures.is_empty() {
+            return Err(PlatformError::Invalid(format!(
+                "nothing was exported: these integrity checks of the stored run do not hold: {}",
+                failures.join("; ")
+            )));
+        }
+        for check in &mut checks {
+            check.detail = "stored files only: the results were not recomputed".into();
+        }
+        Ok(ReplayReport {
+            schema: REPLAY_SCHEMA.into(),
+            status: NOT_RECOMPUTED.into(),
+            checks,
+        })
+    }
+}
+
+/// What the files of a stored run say about each other, with no host: the request, the seed
+/// (`seed` is the verdict of whichever policy the caller applies), the library summary and the run
+/// id. The run id check is last and has no detail.
+fn stored_checks(
+    run_id: &str,
+    dir: &Path,
+    record: &RunRecord,
+    seed: Result<(), String>,
+    meta: &Result<RunMeta, String>,
+) -> Vec<ReplayCheck> {
+    let stored_request: Option<RunRequest> = read_bounded(&dir.join(REQUEST_FILE), 64 * 1024)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok());
+    // meta.json is what the Library shows; it must say what record.json says, and the run id
+    // must be the identity of the stored request under the host build that produced it.
+    let (summary_ok, id_ok) = match meta {
+        Ok(m) => {
+            let identity = serde_json::json!({
+                "domain": record.request.domain,
+                "host_sha256": m.host_sha256,
+                "request": record.request,
+            });
+            let id = sha256_hex(&canonical_bytes(&identity))[..16].to_owned();
+            (
+                m.summary == summary_of(record),
+                m.run_id == run_id && id == run_id,
+            )
+        }
+        Err(_) => (false, false),
+    };
+    vec![
+        ReplayCheck {
+            name: "request.json equals the request inside record.json".into(),
+            pass: stored_request.as_ref() == Some(&record.request),
+            detail: String::new(),
+        },
+        ReplayCheck {
+            name: "the stored seed is allowed by the seed policy".into(),
+            pass: seed.is_ok(),
+            detail: seed.err().unwrap_or_default(),
+        },
+        ReplayCheck {
+            name: "meta.json summary equals the summary of record.json".into(),
+            pass: summary_ok,
+            detail: meta.as_ref().err().cloned().unwrap_or_default(),
+        },
+        ReplayCheck {
+            name: "the run id is the identity of the stored request and host build".into(),
+            pass: id_ok,
+            detail: String::new(),
+        },
+    ]
 }
 
 /// One host replay: the checks it reports and the platform's verdict on them. `earlier_build`

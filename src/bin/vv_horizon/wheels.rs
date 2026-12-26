@@ -1,12 +1,16 @@
 //! Condução recreativa de quatro rodas: corpo rígido, mola, amortecedor e atrito por roda.
 //! Os parâmetros são plausíveis e não foram calibrados. Não representa um veículo real nem
 //! usa ruído ou gerador pseudoaleatório.
+use super::bike::{self, Bike};
+use super::boats::{self, Boat};
 use super::fixed::{PPM, cos, sin};
 use super::guidance::{BERTH, demand};
 use super::hover;
+use super::legs::Legs;
 use super::route::Route;
 use super::session::Mode;
 use super::terrain::{Terrain, header};
+use super::tracks::{self, Tracks};
 use super::vector::{Q, V};
 use serde::{Deserialize, Serialize};
 
@@ -42,6 +46,16 @@ pub enum Buggy {
     Mula,
     /// Hovercraft anfíbio fictício, sobre almofada de ar. Ver `hover.rs`.
     Lontra,
+    /// Lancha semirrígida de socorro fictícia. Ver `boats.rs`.
+    Roaz,
+    /// Veleiro de quilha fictício, movido só pelo vento.
+    Garajau,
+    /// Explorador fictício de seis pernas. Ver `legs.rs`.
+    Caranguejo,
+    /// Mota de trilho fictícia de duas rodas. Ver `bike.rs`.
+    Cabra,
+    /// Limpa-neves fictício de lagartas. Ver `tracks.rs`.
+    Marmota,
 }
 
 /// Metros, quilogramas e segundos. O corpo usa x para a direita, y para a frente e z para cima.
@@ -145,6 +159,102 @@ impl Buggy {
                 gyration: V(2.60, 0.90, 2.90),
                 shell: [1.50, 2.90, 0.30, 2.30],
             },
+            // Nos barcos, `centre` conta da linha de água, `sag` é o calado dos pontos de
+            // impulsão e `travel` a altura do casco.
+            Buggy::Roaz => Spec {
+                mass: 1_900.0,
+                wheelbase: 5.2,
+                track: 2.0,
+                centre: 0.45,
+                sag: 0.42,
+                travel: 1.0,
+                damping: 0.32,
+                top: 18.0,
+                cruise: 14.0,
+                reverse: 2.5,
+                push: 3.6,
+                brake: 2.4,
+                bend: 0.085,
+                rear: 0.0,
+                gyration: V(4.40, 0.85, 4.70),
+                shell: [1.35, 3.90, 0.25, 2.30],
+            },
+            Buggy::Garajau => Spec {
+                mass: 2_300.0,
+                wheelbase: 4.4,
+                track: 1.7,
+                centre: 0.10,
+                sag: 0.40,
+                travel: 1.1,
+                damping: 0.40,
+                top: 6.5,
+                cruise: 6.5,
+                reverse: 0.5,
+                push: 0.8,
+                brake: 0.5,
+                bend: 0.13,
+                rear: 0.0,
+                gyration: V(3.60, 1.60, 3.20),
+                shell: [1.20, 3.50, 0.45, 1.60],
+            },
+            // `centre` é a altura do corpo sobre os pés.
+            Buggy::Caranguejo => Spec {
+                mass: 3_400.0,
+                wheelbase: 4.3,
+                track: 4.3,
+                centre: 1.75,
+                sag: 0.05,
+                travel: 0.6,
+                damping: 0.6,
+                top: 3.0,
+                cruise: 2.6,
+                reverse: 1.4,
+                push: 2.2,
+                brake: 3.0,
+                bend: 0.50,
+                rear: 0.0,
+                gyration: V(1.60, 0.90, 2.00),
+                shell: [0.90, 1.75, 1.25, 2.90],
+            },
+            // A massa conta o condutor, que não se vê. `track` é a largura do pneu.
+            Buggy::Cabra => Spec {
+                mass: 210.0,
+                wheelbase: 1.45,
+                track: 0.10,
+                centre: 0.62,
+                sag: 0.09,
+                travel: 0.28,
+                damping: 0.45,
+                top: 22.0,
+                cruise: 13.0,
+                reverse: 1.2,
+                push: 6.0,
+                brake: 8.5,
+                bend: 0.55,
+                rear: 0.0,
+                gyration: V(0.28, 0.09, 0.28),
+                shell: [0.30, 1.00, 0.36, 1.10],
+            },
+            // `track` é a distância entre os eixos das lagartas e `wheelbase` o comprimento delas
+            // no solo.
+            Buggy::Marmota => Spec {
+                mass: 4_500.0,
+                wheelbase: 3.40,
+                track: 2.15,
+                centre: 0.90,
+                sag: 0.08,
+                travel: 0.30,
+                damping: 0.60,
+                top: 6.0,
+                cruise: 4.5,
+                reverse: 2.5,
+                push: 4.0,
+                brake: 4.5,
+                bend: 0.50,
+                rear: 0.0,
+                gyration: V(2.20, 1.20, 2.60),
+                shell: [1.45, 2.80, 0.90, 2.75],
+            },
         }
     }
 }
@@ -217,6 +327,14 @@ pub struct Frame {
     pub route: Option<Vec<[i64; 2]>>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unreachable: bool,
+    /// Vento (este, norte) em mm/s e vela caçada em milésimos, só no veleiro.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wind: Option<[i64; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trim: Option<i64>,
+    /// Pontas das seis pernas em milímetros. `ground` tem então um bit por pé.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feet: Option<[[i64; 3]; 6]>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -228,6 +346,19 @@ pub(super) struct Wheel {
     bent: (f64, f64),
     pub(super) stroke: f64,
     pub(super) grounded: bool,
+}
+
+/// Um ponto de contacto com o solo: onde está no corpo, a massa que assenta nele, o ângulo da
+/// direção e a fração do motor que lhe cabe. O escorregamento de lado mede-se em `sway`, e
+/// `spare` dá-lhe a prioridade sobre o motor e os travões.
+#[derive(Clone, Copy)]
+pub(super) struct Tyre {
+    pub(super) arm: V,
+    pub(super) share: f64,
+    pub(super) angle: f64,
+    pub(super) drive: f64,
+    pub(super) sway: V,
+    pub(super) spare: bool,
 }
 
 /// Pedido ao veículo: velocidade, travagem e curvatura.
@@ -247,6 +378,12 @@ pub struct Buggies {
     pub spin: V,
     /// Terreno sem água para o hovercraft planear e flutuar. `None` nos veículos de rodas.
     pub(super) chart: Option<Terrain>,
+    /// Casco e vela, só nos barcos, e pernas, só no Caranguejo.
+    pub(super) boat: Option<Boat>,
+    pub(super) legs: Option<Legs>,
+    /// Condutor da mota e apoios das lagartas.
+    pub(super) bike: Option<Bike>,
+    pub(super) tracks: Option<Tracks>,
     /// Nível do mar, onde o fundo desce abaixo dele.
     sea: Option<f64>,
     air: f64,
@@ -280,14 +417,16 @@ struct Air {
     #[serde(default)]
     air_g_m3: f64,
     #[serde(default)]
+    wind_mm_s: [f64; 2],
+    #[serde(default)]
     name: String,
 }
 
-fn micro(v: f64) -> i64 {
+pub(super) fn micro(v: f64) -> i64 {
     (v * 1e6) as i64
 }
 
-fn ground(terrain: &Terrain, x: f64, y: f64) -> f64 {
+pub(super) fn ground(terrain: &Terrain, x: f64, y: f64) -> f64 {
     terrain.height(micro(x), micro(y)) as f64 / 1e6
 }
 
@@ -308,9 +447,30 @@ fn metres((x, y): (i64, i64)) -> V {
 impl Buggies {
     pub fn open(data: &'static [u8], kind: Buggy) -> Result<Self, &'static str> {
         const INVALID: &str = "Mundo sem dados de condução.";
-        let terrain = Terrain::load(data)?;
+        let mut terrain = Terrain::load(data)?;
         let text = header(data).ok_or(INVALID)?;
         let air: Air = serde_json::from_slice(text).map_err(|_| INVALID)?;
+        let legs = (kind == Buggy::Caranguejo).then(|| Legs::new(&mut terrain));
+        if kind == Buggy::Marmota {
+            terrain.effort = tracks::EFFORT;
+        }
+        let breeze = V(air.wind_mm_s[0] / 1e3, air.wind_mm_s[1] / 1e3, 0.0);
+        let mut boat = None;
+        if boats::draught(kind).is_some() {
+            let [x, y, yaw] =
+                terrain
+                    .moor
+                    .ok_or(if terrain.open_sea() || !terrain.water.is_empty() {
+                        "There is no mooring for a boat here."
+                    } else {
+                        "There is no open water for a boat here."
+                    })?;
+            terrain.start = (x * 1000, y * 1000, yaw * 1000);
+            boat = Some(Boat::new(kind, breeze)?);
+            if let Some(gate) = terrain.sea_gates.get(2) {
+                terrain.goal = *gate;
+            }
+        }
         let (x, y, yaw) = terrain.start;
         let heading = V(
             sin(yaw) as f64 / PPM as f64,
@@ -322,11 +482,17 @@ impl Buggies {
                 return Err("Este veículo precisa de uma atmosfera densa.");
             }
             Some(hover::chart(data)?)
+        } else if let Some(draught) = boats::draught(kind) {
+            Some(Terrain::load(data)?.navigable(draught))
         } else {
             None
         };
         let mut vehicle = Self {
             chart,
+            boat,
+            legs,
+            bike: (kind == Buggy::Cabra).then(Bike::default),
+            tracks: (kind == Buggy::Marmota).then(Tracks::default),
             // Só a costa tem o fundo do mar abaixo da superfície.
             sea: (air.name == "costa").then_some(0.0),
             air: air.air_g_m3 / 1e3,
@@ -364,7 +530,14 @@ impl Buggies {
 
     /// Assenta o veículo no solo com o rumo indicado, paralelo ao terreno.
     fn stand(&mut self, heading: V) {
-        let up = self.face(self.place);
+        let mut up = self.face(self.place);
+        if self.bike.is_some() {
+            up = bike::upright(up, heading);
+            self.bike = Some(Bike::default());
+        }
+        if self.tracks.is_some() {
+            self.tracks = Some(Tracks::default());
+        }
         let ahead = (heading - up * heading.dot(up)).unit();
         let right = ahead.cross(up);
         self.attitude = Q::axes(right, ahead, up);
@@ -378,8 +551,12 @@ impl Buggies {
             .into_iter()
             .fold(f64::MIN, f64::max);
         self.place.2 = rise + self.spec.centre * up.2;
-        if self.floating() {
+        if self.floating() && self.boat.is_none() {
             self.place.2 += self.spec.travel - self.spec.sag;
+        }
+        if let Some(mut legs) = self.legs.take() {
+            legs.plant(&self.terrain, self.place, self.heading());
+            self.legs = Some(legs);
         }
         self.velocity = V::default();
         self.spin = V::default();
@@ -401,6 +578,9 @@ impl Buggies {
 
     /// Normal da superfície que sustenta o veículo.
     pub(super) fn face(&self, at: V) -> V {
+        if self.boat.is_some() {
+            return V(0.0, 0.0, 1.0);
+        }
         if self.floating()
             && self
                 .sea
@@ -413,7 +593,7 @@ impl Buggies {
     }
 
     /// Terreno onde se planeia: sem a barreira da água no hovercraft.
-    fn open_ground(&self) -> &Terrain {
+    pub(super) fn open_ground(&self) -> &Terrain {
         self.chart.as_ref().unwrap_or(&self.terrain)
     }
 
@@ -426,7 +606,7 @@ impl Buggies {
     }
 
     /// Rumo na horizontal. Com o veículo de pé na vertical, usa o eixo do teto.
-    fn heading(&self) -> V {
+    pub(super) fn heading(&self) -> V {
         let ahead = self.ahead().flat();
         if ahead.length() > 0.2 {
             ahead.unit()
@@ -454,6 +634,7 @@ impl Buggies {
             self.goal = command.goal;
             self.route = None;
             self.attempts = 0;
+            self.daring(true);
             if self.phase != Phase::Tipped {
                 self.enter(Phase::Cruise);
             }
@@ -508,21 +689,41 @@ impl Buggies {
     }
 
     /// Aceleração lateral que o solo aguenta sem escorregar.
-    fn hold(&self) -> f64 {
+    pub(super) fn hold(&self) -> f64 {
+        if let Some(boat) = self.boat {
+            return if boat.sail { 1.6 } else { 4.5 };
+        }
         if self.floating() {
             return if self.failed { 1.0 } else { hover::HOLD };
         }
         self.gravity * self.friction(self.place)
     }
 
+    fn fallen(&self) -> bool {
+        self.bike.is_some_and(|bike| bike.down)
+    }
+
+    /// Aderência em relação a um pneu, fração que resta com a falha de tração e resistência que
+    /// a falha acrescenta.
+    fn footing(&self) -> (f64, f64, f64) {
+        if self.tracks.is_some() {
+            (tracks::GRIP, tracks::FAILED_GRIP, tracks::FAILED_ROLLING)
+        } else if self.bike.is_some() {
+            (1.0, bike::FAILED_GRIP, bike::FAILED_ROLLING)
+        } else {
+            (1.0, FAILED_GRIP, FAILED_ROLLING)
+        }
+    }
+
     fn friction(&self, at: V) -> f64 {
         let [crust, sand] = self.terrain.soil.grip;
         let loose = self.terrain.sand(micro(at.0), micro(at.1));
         let grip = (crust + (sand - crust) * loose / PPM) as f64 / 1e6;
+        let (tread, left, _) = self.footing();
         if self.failed {
-            grip * FAILED_GRIP
+            grip * left * tread
         } else {
-            grip
+            grip * tread
         }
     }
 
@@ -589,7 +790,7 @@ impl Buggies {
 
     fn hazard(&self, at: V, heading: V) -> f64 {
         let direction = (micro(heading.0), micro(heading.1));
-        demand(&self.terrain, (micro(at.0), micro(at.1)), direction) as f64 / 1e6
+        demand(self.open_ground(), (micro(at.0), micro(at.1)), direction) as f64 / 1e6
     }
 
     fn pilot(&mut self) -> Demand {
@@ -626,13 +827,23 @@ impl Buggies {
             self.enter(Phase::Cruise);
         }
         let place = (micro(self.place.0), micro(self.place.1));
-        let carrot = micro(3.0 + 0.8 * speed.max(0.0));
+        // Um barco responde devagar ao leme e segue um ponto mais adiante.
+        let sail = self.boat.is_some_and(|boat| boat.sail);
+        let lead = match self.boat {
+            Some(_) if sail => 22.0,
+            Some(_) => 9.0,
+            None => 3.0,
+        };
+        let carrot = micro(lead + 0.8 * speed.max(0.0));
         let next = self
             .route
             .as_mut()
             .and_then(|r| r.follow_by(place, carrot))
             .or_else(|| {
                 let mut route = Route::plan(self.open_ground(), place, goal);
+                if sail {
+                    route.stray = 90_000_000;
+                }
                 let aim = route.follow_by(place, carrot);
                 self.route = Some(route);
                 self.best = (f64::MAX, 0);
@@ -646,7 +857,12 @@ impl Buggies {
         let slack = self.route.as_ref().map_or(0.0, |r| r.slack as f64 / 1e6);
         let gap = metres(aim) - self.place.flat();
         let distance = gap.length() + rest as f64 / 1e6;
-        let near = ARRIVAL + slack;
+        let near = slack
+            + match self.boat {
+                Some(_) if sail => 9.0,
+                Some(_) => 6.0,
+                None => ARRIVAL,
+            };
         if distance < near || (self.phase == Phase::Arrived && distance < near + 2.0) {
             self.enter(Phase::Arrived);
             self.attempts = 0;
@@ -659,9 +875,15 @@ impl Buggies {
             (self.best.0, self.best.1 + 1)
         };
         if self.best.1 > FUTILE {
+            self.daring(false);
             self.enter(Phase::Stuck);
             return stop;
         }
+        if let Some(boat) = &mut self.boat {
+            let near = if boat.motor { 60.0 } else { 32.0 };
+            boat.motor = boat.sail && distance < near;
+        }
+        let gap = self.tack(gap);
         let heading = self.heading();
         let across = gap.0 * heading.1 - gap.1 * heading.0;
         let along = gap.dot(heading);
@@ -670,6 +892,26 @@ impl Buggies {
         let limit = self.spec.bend;
         // Não roda no lugar: recua com a direção trocada quando o destino fica para trás.
         let behind = along < 0.25 * gap.length();
+        // As lagartas rodam no lugar até o destino ficar bem à frente.
+        if self.tracks.is_some() && tracks::turns(along, gap.length(), self.phase == Phase::Align) {
+            self.enter(Phase::Align);
+            return tracks::pivot(across, &self.spec);
+        }
+        // Um barco dá a volta em marcha e as pernas rodam no lugar: nenhum recua para virar.
+        if behind && (self.boat.is_some() || self.legs.is_some()) {
+            self.enter(Phase::Align);
+            let side = if across >= 0.0 { 1.0 } else { -1.0 };
+            let speed = match self.boat {
+                Some(boat) if boat.sail => self.spec.cruise,
+                Some(_) => 3.5,
+                None => 0.3,
+            };
+            return Demand {
+                speed,
+                slowing: self.spec.brake * 0.6,
+                bend: side * limit,
+            };
+        }
         if behind || (self.phase == Phase::Align && along < 0.8 * gap.length()) {
             self.enter(Phase::Align);
             let side = if across >= 0.0 { 1.0 } else { -1.0 };
@@ -692,7 +934,20 @@ impl Buggies {
         most = most.min((2.0 * slowing * (distance - 0.5 * near).max(0.0)).sqrt());
         most = most.min(self.preview(slowing));
         let wanted = most.max(0.8);
+        if self.boat.is_some_and(|boat| boat.sail) {
+            // A vela anda com o vento que há. Só se folga para parar junto ao destino.
+            return Demand {
+                speed: if distance < near + 8.0 {
+                    2.5
+                } else {
+                    self.spec.cruise
+                },
+                slowing: self.spec.brake,
+                bend,
+            };
+        }
         if self.stalled(wanted) {
+            self.daring(false);
             self.attempts += 1;
             self.enter(if self.attempts > PATIENCE {
                 Phase::Stuck
@@ -771,19 +1026,39 @@ impl Buggies {
         let mut force = V(0.0, 0.0, -mass * self.gravity);
         force = force - self.velocity * (0.9 * self.air * self.velocity.length());
         let mut torque = V::default();
-        if self.floating() {
+        if self.legs.is_some() {
+            let (push, turn) = self.stride(demand, DT);
+            force = force + push;
+            torque = torque + turn;
+        } else if self.boat.is_some() {
+            let (push, turn) = self.hull(demand, DT);
+            force = force + push;
+            torque = torque + turn;
+        } else if self.floating() {
             let (push, turn) = self.cushion(demand, DT);
             force = force + push;
             torque = torque + turn;
+        } else if self.tracks.is_some() {
+            for (push, arm) in self.crawl(demand, DT) {
+                force = force + push;
+                torque = torque + arm.cross(push);
+            }
         } else {
+            let (demand, turn) = self.ride(demand, DT);
+            torque = torque + turn;
             for index in 0..4 {
                 if let Some((push, arm)) = self.tread(index, demand) {
                     force = force + push;
                     torque = torque + arm.cross(push);
+                    if self.bike.is_some() {
+                        torque = torque + self.unyawed(push, arm);
+                    }
                 }
             }
         }
-        for (push, arm) in self.scrape() {
+        let knocks = self.scrape();
+        self.jolt(&knocks, DT);
+        for (push, arm) in knocks {
             force = force + push;
             torque = torque + arm.cross(push);
         }
@@ -804,18 +1079,45 @@ impl Buggies {
     /// Força de uma roda e braço até ao centro de massa, no referencial do mundo.
     fn tread(&mut self, index: usize, demand: Demand) -> Option<(V, V)> {
         let (x, y) = self.mount(index);
-        let share = self.spec.mass / 4.0;
-        let arm = V(x, y, -self.spec.centre - self.spec.sag);
+        let steer = self.bend * self.spec.wheelbase;
+        let angle = if index < 2 {
+            steer * (1.0 - self.spec.rear)
+        } else {
+            -steer * self.spec.rear
+        };
+        let mut tyre = Tyre {
+            arm: V(x, y, -self.spec.centre - self.spec.sag),
+            share: self.spec.mass / 4.0,
+            angle,
+            drive: 1.0,
+            sway: V(x, y, -self.spec.centre - self.spec.sag),
+            spare: false,
+        };
+        if self.bike.is_some() {
+            tyre = self.two_wheels(index, tyre);
+        }
+        let mut wheel = self.wheels[index];
+        let push = self.contact(&mut wheel, tyre, demand);
+        self.wheels[index] = wheel;
+        push
+    }
+
+    /// Força num ponto de contacto, com o estado do pneu que o ocupa.
+    pub(super) fn contact(
+        &mut self,
+        wheel: &mut Wheel,
+        tyre: Tyre,
+        demand: Demand,
+    ) -> Option<(V, V)> {
+        let (share, arm, angle) = (tyre.share, tyre.arm, tyre.angle);
         let at = self.place + self.attitude.turn(arm);
         let face = normal(&self.terrain, at.0, at.1);
         let depth = (ground(&self.terrain, at.0, at.1) - at.2) * face.2;
         let up = self.up();
-        let slowing = demand.speed.abs() < self.wheels[index].pace.abs()
-            || demand.speed * self.wheels[index].pace < 0.0;
+        let slowing = demand.speed.abs() < wheel.pace.abs() || demand.speed * wheel.pace < 0.0;
         let push = self.spec.push * (0.35 + 0.65 * (self.hold() / 2.9).min(1.0));
         if depth <= 0.0 || up.dot(face) < 0.3 {
             // No ar a roda segue o pedido sem empurrar o veículo.
-            let wheel = &mut self.wheels[index];
             let step = if slowing { demand.slowing } else { 6.0 } * DT;
             wheel.pace += (demand.speed - wheel.pace).clamp(-step, step);
             wheel.rolled += wheel.pace * DT;
@@ -831,16 +1133,10 @@ impl Buggies {
         let load = (spring * depth + 12.0 * spring * over + damper * closing).max(0.0);
         // Limita o choque de um salto grande para não lançar o veículo ao contrário.
         let load = load.min(self.spec.mass * 40.0);
-        let steer = self.bend * self.spec.wheelbase;
-        let angle = if index < 2 {
-            steer * (1.0 - self.spec.rear)
-        } else {
-            -steer * self.spec.rear
-        };
         let ahead = self.attitude.turn(V(angle, 1.0, 0.0));
         let ahead = (ahead - face * ahead.dot(face)).unit();
         let right = ahead.cross(face);
-        let (along, across) = (speed.dot(ahead), speed.dot(right));
+        let (along, across) = (speed.dot(ahead), self.velocity_at(tyre.sway).dot(right));
         let grip = self.friction(at);
         let most = grip * load;
         let firm = grip * share * self.gravity / GIVE;
@@ -849,9 +1145,8 @@ impl Buggies {
         let loose = self.terrain.sand(micro(at.0), micro(at.1));
         let mut drag = (crust + (sand - crust) * loose / PPM) as f64 / 1e6;
         if self.failed {
-            drag += FAILED_ROLLING;
+            drag += self.footing().2;
         }
-        let wheel = &mut self.wheels[index];
         let parked = demand.speed == 0.0 && along.abs() < 0.25;
         wheel.bent.1 += (across - wheel.bent.1 * along.abs() / RELAXATION) * DT;
         let lateral = -(wheel.bent.1 * firm + across * ease);
@@ -865,15 +1160,24 @@ impl Buggies {
             let strongest = if gap * along < 0.0 {
                 demand.slowing
             } else {
-                push * fade
+                push * fade * tyre.drive
             };
             let roll = drag * load * (along / 0.1).clamp(-1.0, 1.0);
             // O pedido compensa a inclinação dentro do limite do motor.
             share * (gap * 5.0).clamp(-strongest, strongest) - roll
-                + share * self.gravity * ahead.2 * if gap * ahead.2 > 0.0 { 1.0 } else { 0.0 }
+                + share
+                    * self.gravity
+                    * ahead.2
+                    * if gap * ahead.2 > 0.0 { 1.0 } else { 0.0 }
+                    * tyre.drive.min(1.0)
         };
         // A direção conserva parte da aderência mesmo com as rodas a patinar.
-        let long = forward.clamp(-0.92 * most, 0.92 * most);
+        let mut reach = 0.92 * most;
+        if tyre.spare {
+            let left = (most * most - lateral * lateral).max(0.0).sqrt();
+            reach = reach.min(left.max(0.2 * most));
+        }
+        let long = forward.clamp(-reach, reach);
         let rest = (most * most - long * long).max(0.0).sqrt();
         let side = lateral.clamp(-rest, rest);
         if side != lateral {
@@ -931,10 +1235,15 @@ impl Buggies {
             let speed = self.velocity_at(arm);
             let load = (stiff * depth * face.2 - damp * speed.dot(face)).clamp(0.0, mass * 60.0);
             let slide = speed - face * speed.dot(face);
-            let drag = (slide * -damp).within(0.6 * load);
+            // A água cede sob o costado adornado: só a terra e a rocha o travam.
+            let afloat = self.boat.is_some() && ground(&self.terrain, at.0, at.1) < at.2;
+            let rough = if afloat { 0.02 } else { 0.6 };
+            let drag = (slide * -damp).within(rough * load);
             pushes.push((face * load + drag, reach));
         }
         let heading = self.heading();
+        // A mota é estreita e rápida: com a dureza dos outros atravessava pedras e margens.
+        let hard = if self.bike.is_some() { 8.0 } else { 1.0 };
         for end in [0.55, -0.55] {
             let at = self.place + heading * (end * l);
             for stone in &self.terrain.stones {
@@ -945,8 +1254,8 @@ impl Buggies {
                     continue;
                 }
                 let out = away * (1.0 / gap.max(1e-6));
-                let load = (mass * (260.0 * depth - 22.0 * self.velocity.dot(out)))
-                    .clamp(0.0, mass * 60.0);
+                let load = (mass * (260.0 * hard * depth - 22.0 * hard * self.velocity.dot(out)))
+                    .clamp(0.0, mass * 60.0 * hard);
                 if depth > 0.02 {
                     self.cause = Cause::Stone;
                 }
@@ -954,16 +1263,18 @@ impl Buggies {
                 pushes.push((out * load, at - self.place));
             }
             // A margem é uma barreira para as rodas, que não flutuam nem atravessam a vau.
-            if self.floating() {
+            if self.floating() && self.boat.is_none() {
                 continue;
             }
-            let shore = |p: V| self.terrain.shore(micro(p.0), micro(p.1)) as f64 / 1e6;
+            let side = if self.boat.is_some() { -1.0 } else { 1.0 };
+            let chart = self.open_ground();
+            let shore = |p: V| side * chart.shore(micro(p.0), micro(p.1)) as f64 / 1e6;
             let depth = w + 0.15 - shore(at);
             if depth > 0.0 {
                 let slope = |axis: V| shore(at + axis * 0.5) - shore(at - axis * 0.5);
                 let out = V(slope(V(1.0, 0.0, 0.0)), slope(V(0.0, 1.0, 0.0)), 0.0).unit();
-                let load =
-                    (mass * (60.0 * depth - 14.0 * self.velocity.dot(out))).clamp(0.0, mass * 60.0);
+                let load = (mass * (60.0 * hard * depth - 14.0 * hard * self.velocity.dot(out)))
+                    .clamp(0.0, mass * 60.0 * hard);
                 self.cause = Cause::Water;
                 pushes.push((out * load, at - self.place));
             }
@@ -985,7 +1296,8 @@ impl Buggies {
     }
 
     fn judge(&mut self) {
-        let over = self.lying && self.up().2 < 0.45 && self.velocity.length() < 1.0;
+        let flat = self.up().2 < 0.45 || self.fallen();
+        let over = self.lying && flat && self.velocity.length() < 1.0;
         self.overturned = if over { self.overturned + 1 } else { 0 };
         if self.overturned > 10 && self.phase != Phase::Tipped {
             self.attempts += 1;
@@ -1023,7 +1335,10 @@ impl Buggies {
             wheel: self.wheels.map(|wheel| milli(wheel.pace)),
             travel: self.wheels.map(|wheel| milli(wheel.rolled)),
             stroke: self.wheels.map(|wheel| milli(wheel.stroke)),
-            ground: ground.fold(0, |bits, i| bits | 1 << i),
+            ground: match &self.legs {
+                Some(legs) => legs.planted(),
+                None => ground.fold(0, |bits, i| bits | 1 << i),
+            },
             slip: milli(self.slip),
             grip: milli(self.grip),
             grade: milli(slope(heading)),
@@ -1040,6 +1355,25 @@ impl Buggies {
                 points.map(|(x, y)| [x / 1000, y / 1000]).collect()
             }),
             unreachable: self.route.as_ref().is_some_and(|route| !route.complete),
+            wind: self
+                .boat
+                .map(|boat| [milli(boat.wind.0), milli(boat.wind.1)]),
+            trim: self
+                .boat
+                .filter(|boat| boat.sail)
+                .map(|boat| milli(boat.trim)),
+            feet: self
+                .legs
+                .as_ref()
+                .map(|legs| legs.tips().map(|p| row(p, 1e3))),
         }
+    }
+}
+
+#[cfg(test)]
+impl Buggies {
+    /// Para os testes: altura da superfície em milímetros sob um ponto em milímetros.
+    pub fn surface_at(&self, place: [i64; 3]) -> i64 {
+        (self.surface(place[0] as f64 / 1e3, place[1] as f64 / 1e3) * 1e3) as i64
     }
 }

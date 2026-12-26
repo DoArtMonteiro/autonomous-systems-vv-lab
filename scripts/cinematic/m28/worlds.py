@@ -765,11 +765,282 @@ def karst_wood(x, y):
     return np.clip(np.maximum(cover * (0.45 + 0.55 * patches), groves), 0, 1) * smooth(3, 7, wet) * (1 - share) * smooth(5, 9, karst_road_gap(x, y))
 
 
+# Arquipélago da Bruma: mundo de mar, fictício. A cota zero é a superfície do mar. O relevo sai de uma
+# única distância à costa (positiva em terra), por isso o sinal da altura é sempre o dessa distância e
+# a praia cruza o zero sem poças nem grãos soltos. Ilhas: nome, cápsulas, falésia e morro (x, y, raio, altura).
+ILHAS = (
+    ("Bruma", ((-150, 40, 60, 90, 200), (-80, 170, -10, 190, 150), (-170, -90, -60, -100, 110),
+               (170, 20, 215, -185, 75), (20, -150, -5, -195, 80), (60, -250, 45, -258, 30)), 9.0, None),
+    ("Farol", ((452, -272, 470, -290, 32),), 8.0, (462, -282, 30, 6)),
+    ("Pomba", ((425, 165, 470, 255, 82),), 11.0, (452, 228, 75, 30)),
+    ("Comprida", ((-506, -26, -522, 66, 54), (-526, 96, -508, 190, 70), (-478, 150, -468, 172, 26)), 14.0, (-520, 150, 62, 24)),
+    ("Norte", ((-96, 522, -20, 544, 72), (-4, 512, 18, 498, 46), (-120, 560, -110, 572, 38)), 13.0, (-30, 545, 72, 46)),
+    ("Verde", ((238, 462, 252, 478, 38),), 6.0, (245, 470, 34, 12)),
+    ("Cabras", ((-445, -338, -402, -358, 58),), 10.0, (-428, -345, 52, 18)),
+)
+# Ilhas só do horizonte, para lá da área de jogo.
+ILHAS_FAR = (
+    ("", ((2050, 1350, 2500, 1650, 330),), 22.0, (2250, 1500, 420, 210)),
+    ("", ((-2500, -500, -2300, -950, 260),), 18.0, (-2420, -700, 330, 120)),
+    ("", ((350, 2900, 1050, 3150, 380),), 30.0, (700, 3020, 560, 300)),
+    ("", ((-1900, 2150, -1600, 2400, 170),), 16.0, (-1760, 2270, 220, 80)),
+    ("", ((1750, -1900, 2150, -1750, 210),), 14.0, (1950, -1830, 280, 90)),
+    ("", ((-900, -2900, -500, -3000, 250),), 18.0, (-700, -2950, 330, 140)),
+)
+# Enseada abrigada a sul da aldeia e a boca que a liga ao mar.
+ILHAS_BAY = ((112, -135, 112, -156, 82), (118, -190, 150, -345, 36))
+# Escolhos e rochedos: (x, y, raio na linha de água, altura).
+ILHAS_SKERRIES = ((332, -28, 10, 2.6), (348, -8, 7, 1.6), (322, -52, 6, 1.2), (-302, -272, 9, 2.8),
+                  (-320, -256, 6, 1.4), (568, -84, 11, 3.4), (-566, 384, 10, 2.2), (150, 372, 8, 1.8))
+ILHAS_STACKS = ((-316, 408, 9, 27.0), (-388, 410, 6, 15.0), (-414, 322, 7.5, 21.0))
+# Arco de mar: os dois pilares são relevo; o vão é só imagem.
+ILHAS_ARCH = ((-378, 352), (-352, 376))
+ILHAS_PILLAR = (8.0, 19.0)
+# Cone vulcânico: centro, raio da base, raio da cratera, altura do bordo, expoente e fundura da cratera.
+ILHAS_PEAK = (-90.0, 150.0)
+ILHAS_CONE = (272.0, 40.0, 200.0, 1.45, 24.0)
+ILHAS_FIELD = (-165.0, -86.0, 6.5)
+ILHAS_START, ILHAS_GOAL, ILHAS_SLOPE = (-214.0, -112.0), (-112.0, -66.0), (8.0, -108.0)
+ILHAS_PADS = (("Bruma", -216.0, -44.0, 15.0), ("Pomba", 404.0, 152.0, 15.0),
+              ("Comprida", -508.0, 34.0, 15.0), ("Norte", -86.0, 522.0, 15.0))
+# Aldeia na margem norte da enseada: (x, y, rumo em graus, modelo).
+ILHAS_HOUSES = ((92, -36, 8, 0), (122, -38, -4, 1), (142, -30, 2, 2), (162, -24, -6, 0), (178, -44, 10, 1),
+                (194, -22, 24, 2), (146, -4, -12, 2), (172, -6, 0, 0), (190, -58, 36, 1), (212, -38, -20, 0))
+ILHAS_CHAPEL = (122.0, -12.0, 0.0)
+ILHAS_PIER = ((104.0, -43.0), (104.0, -93.0))
+ILHAS_LIGHTHOUSE = (463.0, -283.0)
+# Cenário sem colisor: balizas (x, y, cor) fora das portas e botes varados (x, y, rumo em graus).
+ILHAS_BUOYS = ((112.0, -300.0, 0), (214.0, -300.0, 1), (-278.0, -240.0, 2), (356.0, -60.0, 2),
+               (528.0, -306.0, 2), (-262.0, 388.0, 2))
+ILHAS_DINGHIES = ((90.0, -47.0, 165), (95.5, -47.5, 185), (119.0, -47.0, 150))
+ILHAS_PATHS = (((-214, -112), (-165, -100), (-112, -66), (-66, -66), (-24, -72), (24, -68)),
+               ((24, -68), (52, -50), (78, -42), (106, -42), (136, -42), (160, -40), (186, -36), (208, -62), (222, -130)),
+               ((104, -43), (105, -42), (106, -42)))
+
+
+def ilhas_road_line():
+    """Todos os caminhos, para o chão pintar a gravilha e as pedras e árvores ficarem de fora."""
+    climb = [(x, y) for x, y, _ in ILHAS_SPIRAL[:-1:2]] + [ILHAS_SPIRAL[-1][:2]]
+    return [rounded(line) for line in ILHAS_PATHS] + [tuple(climb)]
+
+
+def ilhas_road_gap(x, y):
+    gap = np.full(x.shape, 1e9)
+    for line in ILHAS_ROADS:
+        for a, b in zip(line, line[1:]):
+            box = near_box(x, y, a, b, 40.0)
+            if box is not None:
+                gap[box] = np.minimum(gap[box], segment_gap(x[box], y[box], a, b))
+    return gap
+
+
+def near_box(x, y, a, b, reach):
+    """Janela da grelha a menos de `reach` do troço, para não percorrer a grelha toda por cada troço."""
+    cols = np.flatnonzero((x[0] >= min(a[0], b[0]) - reach) & (x[0] <= max(a[0], b[0]) + reach))
+    rows = np.flatnonzero((y[:, 0] >= min(a[1], b[1]) - reach) & (y[:, 0] <= max(a[1], b[1]) + reach))
+    return np.s_[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1] if cols.size and rows.size else None
+
+
+def ilhas_coast(x, y):
+    """Distância à costa (positiva em terra) e, por ilha, a sua própria distância."""
+    wx = x + 17 * fbm(x, y, 96, 3, 1301) + 4 * fbm(x, y, 23, 2, 1302)
+    wy = y + 17 * fbm(x, y, 96, 3, 1303) + 4 * fbm(x, y, 23, 2, 1304)
+    parts = []
+    for name, capsules, cliff, hill in ILHAS + ILHAS_FAR:
+        # Cada ilha só se calcula à sua volta: a mais de 300 m o fundo já não muda com a distância.
+        low = [min(min(c[k], c[k + 2]) - c[4] for c in capsules) for k in (0, 1)]
+        high = [max(max(c[k], c[k + 2]) + c[4] for c in capsules) for k in (0, 1)]
+        box = near_box(x, y, low, high, 300.0)
+        d = np.full(x.shape, -1e9)
+        if box is not None:
+            d[box] = -capsule_gap(wx[box], wy[box], capsules)
+            if name == "Bruma":
+                bx, by = x[box], y[box]
+                d[box] = np.minimum(d[box], capsule_gap(bx + 17 * fbm(bx, by, 58, 3, 1306), by + 17 * fbm(bx, by, 58, 3, 1307), ILHAS_BAY))
+        parts.append((name, d, cliff, hill))
+    coast = parts[0][1]
+    for _, d, _, _ in parts[1:]:
+        coast = np.maximum(coast, d)
+    for sx, sy, radius, _ in ILHAS_SKERRIES + ILHAS_STACKS + tuple((*p, *ILHAS_PILLAR) for p in ILHAS_ARCH):
+        coast = np.maximum(coast, radius - np.hypot(x - sx, y - sy) * (1 + 0.22 * fbm(x, y, 7, 2, 1308)))
+    return coast, parts
+
+
+def ilhas_cliffs(x, y):
+    """0 nas praias e 1 nas costas expostas, que caem a pique. Noroeste exposto, enseada abrigada."""
+    lean = np.clip((y - 0.6 * x - 90) / 420, -0.22, 0.34)
+    c = smooth(-0.10, 0.14, fbm(x, y, 150, 3, 1305) + lean)
+    for cx, cy, inner, outer in ((95, -130, 140, 205), (-165, -175, 70, 150), (404, 130, 28, 60), (222, -130, 20, 50)):
+        c = c * smooth(inner, outer, np.hypot(x - cx, y - cy))
+    return c
+
+
+def ilhas_base(x, y):
+    """Relevo sem estradas nem terraplenagens. Devolve altura, distância à costa e falésia."""
+    coast, parts = ilhas_coast(x, y)
+    cliffs = ilhas_cliffs(x, y)
+    broad = np.clip(fbm(x, y, 120, 3, 1320) + 0.22, 0, None)
+    crags = ridged(x, y, 64, 3, 1321)
+    s = np.clip(-coast, 0, None)
+    bed = -(0.125 * np.minimum(s, 46) + 17 * smooth(46, 230, s) + 3.0 * cliffs * smooth(0, 9, s))
+    bed = bed + 0.85 * fbm(x, y, 34, 3, 1322) * smooth(9, 32, s)
+    z = np.where(coast < 0, bed, 0.0)
+    land = np.zeros(x.shape)
+    for name, whole, cliff, hill in parts:
+        rows, cols = (np.flatnonzero((whole > 0).any(axis=k)) for k in (1, 0))
+        if not rows.size:
+            continue
+        box = np.s_[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1]
+        d = np.clip(whole[box], 0, None)
+        gx, gy, shore, cut, rough = x[box], y[box], cliffs[box], crags[box], broad[box]
+        h = 0.075 * d + 0.055 * np.minimum(d, 30) * (1 - shore)
+        h = h + shore * cliff * smooth(0, 10, d) * (0.8 + 0.55 * cut)
+        h = h + smooth(8, 45, d) * (2.6 * rough + 1.4 * cut * shore)
+        if name == "Bruma":
+            h = h * (1 - 0.55 * smooth(20, 80, d) * smooth(260, 170, np.hypot(gx - 50, gy + 90)))
+            r = np.hypot(gx - ILHAS_PEAK[0], gy - ILHAS_PEAK[1])
+            outer, rim, top, power, deep = ILHAS_CONE
+            cone = top * np.clip((outer - r) / (outer - rim), 0, 1) ** power
+            gully = 1 + 0.17 * (ridged(gx, gy, 105, 4, 1325) - 0.45) * smooth(rim, rim + 45, r)
+            crown = top - deep * np.clip(1 - (r / rim) ** 2, 0, 1) + 7.0 * fbm(gx, gy, 46, 3, 1326) * smooth(rim * 0.45, rim, r)
+            h = h + np.where(r < rim, crown, cone * gully) * smooth(0, 42, d)
+        elif hill is not None:
+            hx, hy, radius, tall = hill
+            q = np.hypot(gx - hx, gy - hy) / radius * (1 + 0.3 * fbm(gx, gy, radius * 0.8, 3, 1327))
+            h = h + tall * np.clip(1 - q**2, 0, 1) ** 1.4 * smooth(2, 26, d)
+        land[box] = np.where(d > 0, np.maximum(land[box], h), land[box])
+    # Escolhos, rochedos e pilares: paredes quase a pique e topo irregular.
+    for sx, sy, radius, tall in ILHAS_SKERRIES + ILHAS_STACKS + tuple((*p, *ILHAS_PILLAR) for p in ILHAS_ARCH):
+        r = np.hypot(x - sx, y - sy) * (1 + 0.22 * fbm(x, y, 7, 2, 1308))
+        cut = np.clip((radius - r) / radius, 0, 1)
+        land = np.maximum(land, tall * smooth(0.0, 0.42, cut) * (0.86 + 0.35 * cut + 0.3 * fbm(x, y, 5, 2, 1328)))
+    # O termo com a distância garante declive não nulo na linha de água.
+    z = np.where(coast >= 0, land + 0.03 * np.clip(coast, 0, 4), z)
+    return z, coast, cliffs
+
+
+def ilhas_level(x, y):
+    """Cota natural num ponto, arredondada, para assentar plataformas e casas."""
+    return float(ilhas_base(np.array([[float(x)]]), np.array([[float(y)]]))[0].item())
+
+
+def ilhas_spiral(grade=0.215):
+    """Estrada ao cume: subida de declive constante à volta do cone, pela cota natural. Devolve pontos (x, y, z)."""
+    outer, rim, top, power, _ = ILHAS_CONE
+    angles = np.radians(np.arange(0.0, 360.0, 0.5))
+    radii = np.arange(rim - 30.0, outer + 30.0)
+    ground = ilhas_base(ILHAS_PEAK[0] + radii[None, :] * np.cos(angles[:, None]), ILHAS_PEAK[1] + radii[None, :] * np.sin(angles[:, None]))[0]
+    z, angle, out, level = 5.0, np.radians(-62.0), [], 8
+    r = outer - (outer - rim) * (z / top) ** (1 / power)
+    while True:
+        out.append((float(ILHAS_PEAK[0] + r * np.cos(angle)), float(ILHAS_PEAK[1] + r * np.sin(angle)), float(z)))
+        # Os últimos vinte e quatro metros são planos: é o miradouro do cume.
+        if z >= top - 4.0:
+            level -= 1
+            if not level:
+                return out
+        z = min(z + grade * 3.0, top - 4.0)
+        angle += 3.0 / r
+        ray = ground[int(round(np.degrees(angle) * 2)) % 720]
+        # O raio segue a curva de nível mais próxima, sem guinadas: menos de um metro por cada três de estrada.
+        crossing = radii[np.flatnonzero((ray[:-1] >= z) & (ray[1:] < z))]
+        if crossing.size:
+            r += float(np.clip(crossing[np.argmin(np.abs(crossing - r))] - r, -1.0, 1.0))
+
+
+ILHAS_SPIRAL = ilhas_spiral()
+
+
+def ilhas_flats():
+    """Terraplenagens: (x, y, raio plano, raio exterior, cota)."""
+    flats = [(ILHAS_FIELD[0], ILHAS_FIELD[1], 72.0, 112.0, ILHAS_FIELD[2])]
+    flats += [(x, y, radius + 4, radius + 22, max(ilhas_level(x, y), 3.0) if name != "Bruma" else ILHAS_FIELD[2])
+              for name, x, y, radius in ILHAS_PADS]
+    flats += [(x, y, 8.0, 20.0, float(np.clip(ilhas_level(x, y), 2.2, 6.0))) for x, y, _, _ in ILHAS_HOUSES]
+    flats.append((ILHAS_CHAPEL[0], ILHAS_CHAPEL[1], 10.0, 24.0, float(np.clip(ilhas_level(*ILHAS_CHAPEL[:2]), 2.6, 6.0))))
+    flats.append((*ILHAS_LIGHTHOUSE, 9.0, 22.0, float(np.clip(ilhas_level(*ILHAS_LIGHTHOUSE), 6.0, 14.0))))
+    return flats
+
+
+def ilhas(x, y, step):
+    z, coast, cliffs = ilhas_base(x, y)
+    # Estrada em espiral: banqueta à cota do traçado, com taludes de oito metros.
+    if np.abs(x[0]).min() < 400:
+        near, height = np.full(x.shape, 1e9), np.zeros(x.shape)
+        for (ax, ay, az), (bx, by, bz) in zip(ILHAS_SPIRAL, ILHAS_SPIRAL[1:]):
+            box = near_box(x, y, (ax, ay), (bx, by), 16.0)
+            if box is None:
+                continue
+            dx, dy = bx - ax, by - ay
+            t = np.clip(((x[box] - ax) * dx + (y[box] - ay) * dy) / (dx * dx + dy * dy), 0, 1)
+            gap = np.hypot(x[box] - ax - t * dx, y[box] - ay - t * dy)
+            closer = gap < near[box]
+            height[box] = np.where(closer, az + t * (bz - az), height[box])
+            near[box] = np.where(closer, gap, near[box])
+        z = z + smooth(13.0, 5.0, near) * (height - z) * (coast > 0) * smooth(0, 12, coast)
+    for fx, fy, inner, outer, level in ILHAS_FLATS:
+        t = smooth(outer, inner, np.hypot(x - fx, y - fy)) * smooth(1.0, 13.0, coast)
+        z = z + t * (level - z)
+    road = ilhas_road_gap(x, y)
+    z = z - 0.1 * smooth(3.6, 2.0, road) * smooth(6, 14, coast)
+    # Areia: praias, leito em manchas e cinza solta no cume.
+    sea_bed = np.clip(0.55 + 1.5 * fbm(x, y, 44, 3, 1330) - 0.35 * cliffs * smooth(20, 4, -coast), 0, 1)
+    beach = smooth(2.6, 1.0, z) * (1 - cliffs)
+    cinder = smooth(125, 185, z) * np.clip(0.55 + 1.2 * fbm(x, y, 30, 3, 1331), 0, 1)
+    sand = np.clip(np.where(coast < 0, sea_bed, np.maximum(beach, cinder) + 0.18 * fbm(x, y, 26, 3, 1332)), 0, 1)
+    sand = np.where(road < 3.0, 0.3, sand)
+    return z, sand
+
+
+def ilhas_wood(x, y, z, coast, road):
+    """Manchas de louro e pinheiro: fora do campo, da aldeia, das plataformas, das estradas e da praia."""
+    patches = smooth(-0.04, 0.16, fbm(x, y, 78, 3, 1340) + 0.10 * smooth(10, 45, z))
+    wood = patches * smooth(9, 24, coast) * smooth(6, 11, road) * smooth(150, 105, z) * smooth(2.4, 4.0, z)
+    for fx, fy, inner, _, _ in ILHAS_FLATS:
+        wood = wood * smooth(inner + 6, inner + 22, np.hypot(x - fx, y - fy))
+    wood = wood * smooth(75, 115, np.hypot(x - 108, y + 20))
+    return wood * smooth(20, 34, np.hypot(x - ILHAS_SLOPE[0], y - ILHAS_SLOPE[1]))
+
+
+def ilhas_solid():
+    """Colisores das estruturas (x, y, raio, altura, rumo, tipo): casas, capela, farol e cais."""
+    mm = lambda v: round(float(v) * 1000)
+    rows = [(mm(x), mm(y), 4600, 6000, a % 360, 106) for x, y, a, _ in ILHAS_HOUSES]
+    rows.append((mm(ILHAS_CHAPEL[0]), mm(ILHAS_CHAPEL[1]), 6000, 13000, 0, 106))
+    rows.append((mm(ILHAS_LIGHTHOUSE[0]), mm(ILHAS_LIGHTHOUSE[1]), 3400, 20000, 0, 106))
+    (ax, ay), (bx, by) = ILHAS_PIER
+    rows += [(mm(ax + (bx - ax) * t), mm(ay + (by - ay) * t), 1900, 1400, 0, 107) for t in np.linspace(0.1, 1.0, 16)]
+    return rows
+
+
+ILHAS_ROADS = ilhas_road_line()
+ILHAS_FLATS = ilhas_flats()
+
+
 def large_layout(name, axis, height):
     """Partida, locais, pedras e campos próprios do cabeçalho dos mundos grandes."""
     mm = lambda values: [round(float(v) * 1000) for v in values]
     water, extra, solid = (), {}, []
-    if name == "serra":
+    if name == "ilhas":
+        start, goal = ILHAS_START, ILHAS_GOAL
+        lean = slope_site(axis, height, ILHAS_SLOPE, 9, 22)
+        solid = ilhas_solid()
+        keep = [(x, y, r + 12) for _, x, y, r in ILHAS_PADS] + [(x, y, 11) for x, y, _, _ in ILHAS_HOUSES]
+        keep += [(*ILHAS_CHAPEL[:2], 14), (*ILHAS_LIGHTHOUSE, 14), (108.0, -46.0, 34), (ILHAS_FIELD[0], ILHAS_FIELD[1], 92)]
+        keep += [(*np.add(a, np.subtract(b, a) * t), 6) for line in ILHAS_ROADS for a, b in zip(line, line[1:])
+                 for t in np.linspace(0, 1, int(np.hypot(*np.subtract(b, a)) / 4) + 2)]
+        extra = dict(sea=True, pads=[mm((x, y, r)) for _, x, y, r in ILHAS_PADS],
+                     road=[[mm(p) for p in line] for line in ILHAS_ROADS],
+                     houses=[[*mm((x, y)), a, kind] for x, y, a, kind in ILHAS_HOUSES],
+                     chapel=[*mm(ILHAS_CHAPEL[:2]), int(ILHAS_CHAPEL[2])], lighthouse=mm(ILHAS_LIGHTHOUSE),
+                     pier=[mm(p) for p in ILHAS_PIER], arch=[mm(p) for p in ILHAS_ARCH],
+                     stacks=[[*mm((x, y, r)), round(h * 1000)] for x, y, r, h in ILHAS_STACKS],
+                     buoys=[[*mm((x, y)), kind] for x, y, kind in ILHAS_BUOYS],
+                     dinghies=[[*mm((x, y)), a] for x, y, a in ILHAS_DINGHIES])
+        # Pedras só em terra: no leito seriam colisores invisíveis no caminho dos barcos.
+        dry = lambda r: height[np.searchsorted(axis, r[1] / 1000), np.searchsorted(axis, r[0] / 1000)] > r[2] / 1000 + 0.8
+        rocks_of = (420, 0.25, 1.0, 330), (1500, 0.4, 2.3, 700)
+    elif name == "serra":
         start, goal, water = SERRA_START, SERRA_SITE, SERRA_WATER
         lean = slope_site(axis, height, SERRA_SLOPE, 9, 12, water)
         pads = [pad for _, pad, _ in SERRA_HUTS]
@@ -802,6 +1073,8 @@ def large_layout(name, axis, height):
     rocks = []
     for k, (count, small, large, spread) in enumerate(rocks_of):
         rocks += scattered(count, small, large, spread, keep, axis, height, 0.7 + 1.9 * k, water)
+    if name == "ilhas":
+        rocks = [r for r in rocks if dry(r)]
     sites = [("Clareira", *goal), ("Encosta", *lean)]
     start = (*start, float(np.degrees(np.arctan2(goal[0] - start[0], goal[1] - start[1]))))
     return start, goal, sites, rocks + solid, extra
@@ -840,6 +1113,9 @@ WORLDS = {
                    step=1500, unit=8000, limit=740, rings=[(257, 6000), (257, 48000)], grip=(790, 540), rolling=(35, 90)),
     "karst": dict(make=karst, title="Rio das Torres", place="Terra, fictício", gravity=9.81, air=1.18, wind=(2, -3), large=True,
                   step=1500, unit=12000, limit=740, rings=[(257, 6000), (257, 48000)], grip=(770, 540), rolling=(45, 100)),
+    "ilhas": dict(make=ilhas, title="Arquipélago da Bruma", place="Terra, fictício", gravity=9.81, air=1.225, wind=(5.2, 3.0),
+                  large=True, step=1500, unit=10000, limit=740, rings=[(257, 6000), (257, 48000)], grip=(780, 540),
+                  rolling=(40, 95)),
 }
 
 

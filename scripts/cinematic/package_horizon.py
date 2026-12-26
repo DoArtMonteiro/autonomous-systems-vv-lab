@@ -3,7 +3,7 @@ r"""Packages the playable simulation (Horizon) as a separately installable Studi
 Build the engine first, with the C runtime linked in and no local paths inside it (PowerShell, in the
 repository root; `$env:USERPROFILE` keeps the user name out of the panic messages):
 
-    $env:CARGO_TARGET_DIR='D:/Dev/BuildCache/vv-play/m29/target-module'
+    $env:CARGO_TARGET_DIR='D:/Dev/BuildCache/vv-play/m32/target-module'
     $env:CARGO_ENCODED_RUSTFLAGS=@('-Ctarget-feature=+crt-static', '-Clink-arg=/PDBALTPATH:%_PDB%',
         "--remap-path-prefix=$env:USERPROFILE=home", "--remap-path-prefix=$PWD=vv-lab") -join [char]0x1f
     cargo build --release --locked --offline --bin vv-horizon
@@ -20,7 +20,7 @@ The zip holds, in the layout of the repository so that the launcher and the scen
     desktop/, scripts/              launcher, scene, previews
     models/, cache/                 derived vehicle models and prepared textures
     LICENSES/                       licence texts and NOTICE.md
-    *Horizonte29.cmd                the owner's approve, prepare and revoke commands
+    *Horizonte32.cmd                the owner's approve, prepare and revoke commands
 
 Nothing is downloaded here. The two upstream zips must already be on disk and are compared with the
 hashes published by their projects. So must the licence texts those zips do not hold, in the licences
@@ -44,7 +44,7 @@ sys.path[:0] = [str(Path(__file__).resolve().parent), str(REPO / "desktop/studio
 import godot_launch  # noqa: E402
 import package_module as cinematic  # noqa: E402
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 MANIFEST = "vv-horizon-module.json"
 SCHEMA = "vv-horizon-module.v1"
 INTERFACE = "vv-horizon-launch.v1"
@@ -87,7 +87,7 @@ RUST_TEXTS = (
 # Scripts of the M25 game itself, which the M28 scene does not load.
 UNUSED = ("desktop/cinematic/scripts/m25.gd", "desktop/cinematic/scripts/m25_menu.gd")
 PREVIEWS = "desktop/cinematic/assets/m28/previews"
-COMMANDS = {"AprovarHorizonte29.cmd": "approve", "PrepararHorizonte29.cmd": "prepare", "RevogarHorizonte29.cmd": "revoke"}
+COMMANDS = {"AprovarHorizonte32.cmd": "approve", "PrepararHorizonte32.cmd": "prepare", "RevogarHorizonte32.cmd": "revoke"}
 # Folders whose content is an upstream release, verified by hash and left as published.
 UPSTREAM = ("python/", "godot/")
 # These name the development folders as their fallback. Inside a module the launcher replaces them
@@ -98,7 +98,7 @@ DEVELOPMENT_PATHS_ALLOWED = ("desktop/horizonte28.py", "scripts/cinematic/m28/pr
 ENGINE_NAME = "engine/vv-horizon.exe"
 # The engine's development folder, and the manifest name an engine must know to find its data folder
 # when it runs inside a module: without it, live sessions would be refused on every computer.
-ENGINE_DEVELOPMENT_ROOT = b"D:/Dev/BuildCache/vv-play/m29"
+ENGINE_DEVELOPMENT_ROOT = b"D:/Dev/BuildCache/vv-play/m32"
 
 FORBIDDEN_NAMES = {"approved.txt", "profile.json", "launch.json", "settings.json", "last.json", "session.lock", "override.cfg"}
 FORBIDDEN_SUFFIXES = (".jsonl", ".log", ".used", ".pyc", ".pdb")
@@ -423,15 +423,15 @@ def write_zip(root, module, out):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--engine", default=CACHES / "m29/target-module/release/vv-horizon.exe")
-    ap.add_argument("--cache", default=CACHES / "m29/cache")
+    ap.add_argument("--engine", default=CACHES / "m32/target-module/release/vv-horizon.exe")
+    ap.add_argument("--cache", default=CACHES / "m31/cache")
     ap.add_argument("--rover", default=CACHES / "m25/rover25.glb")
-    ap.add_argument("--lm", default=CACHES / "m29/lm28.glb")
-    ap.add_argument("--ingenuity", default=CACHES / "m29/ingenuity28.glb")
+    ap.add_argument("--lm", default=CACHES / "m31/lm28.glb")
+    ap.add_argument("--ingenuity", default=CACHES / "m31/ingenuity28.glb")
     ap.add_argument("--godot-zip", default=GODOT_ZIP)
-    ap.add_argument("--python-zip", default=CACHES / f"m29/dl-python/python-{PYTHON_VERSION}-embeddable-amd64.zip")
-    ap.add_argument("--licences", default=CACHES / "m29/dl-licences", help="the folder with the LIBRARY_TEXTS and RUST_TEXTS files")
-    ap.add_argument("--out", default=CACHES / "m29/module")
+    ap.add_argument("--python-zip", default=CACHES / f"m31/dl-python/python-{PYTHON_VERSION}-embeddable-amd64.zip")
+    ap.add_argument("--licences", default=CACHES / "m31/dl-licences", help="the folder with the LIBRARY_TEXTS and RUST_TEXTS files")
+    ap.add_argument("--out", default=CACHES / "m32/module")
     ap.add_argument("--check", action="store_true", help="report size and problems without writing the zip")
     options = ap.parse_args()
     with tempfile.TemporaryDirectory(prefix="vv-horizon-") as tmp:

@@ -14,9 +14,9 @@ const FIELDS := {"x_mm": 1500000, "y_mm": 1500000, "speed_mm_s": 20000, "drift_m
 	"sand": 1000, "attempts": 9000}
 ## Cenários que começam sem destino.
 const FREE := ["free", "free-drive"]
-const VERDICTS := ["none", "accepted", "moved", "steep", "range", "water", "far", "crowded"]
+const VERDICTS := ["none", "accepted", "moved", "steep", "range", "water", "far", "crowded", "land"]
 const WHY := {"steep": "too steep there", "range": "not enough left to get there", "water": "that is water",
-	"far": "beyond its range", "crowded": "no room to set down there"}
+	"far": "beyond its range", "crowded": "no room to set down there", "land": "it can only alight on open water"}
 
 var free := false
 ## Pedidos, recusas, descolagens e chegadas, por ordem de passo. O direto, a reprodução e os saltos leem o mesmo.
@@ -27,6 +27,7 @@ var trail_ticks := PackedInt32Array()
 var _spacing := 1.0
 var _asked_at := -1
 var _accepted := Vector2.INF
+var _deciding := {} # Pedido cujo percurso o motor ainda está a planear.
 var _refusing := false
 
 ## Lê o cabeçalho, para escolher o mundo e o veículo antes de abrir o resto.
@@ -130,12 +131,24 @@ func _log(frame: Dictionary) -> String:
 	var before: Dictionary = frames.back()
 	var verdict: String = frame.get("verdict", "none")
 	var refused := WHY.has(verdict)
-	if frame.goal.distance_to(before.goal) < 0.0005 and not (refused and before.get("verdict", "none") != verdict):
+	var changed: bool = frame.goal.distance_to(before.goal) >= 0.0005
+	var waiting := planning(frame)
+	var decided: bool = not _deciding.is_empty() and not waiting
+	if not changed and not decided and not (refused and before.get("verdict", "none") != verdict):
+		return ""
+	# O motor largou o pedido sem resposta: avaria ou paragem.
+	if decided and not changed and verdict == "none":
+		_deciding = {}
 		return ""
 	# Parado no início, o próprio lugar não é um pedido.
 	if free and _asked_at < 0 and Vector2(frames[0].x, frames[0].z).distance_to(frame.goal) < 2.0:
 		_accepted = frame.goal
 		return ""
+	var travelling: bool = _travelling(before) if _deciding.is_empty() else _deciding.travelling
+	if waiting:
+		_deciding = {"travelling": travelling}
+		return "Planning the route"
+	_deciding = {}
 	var entry := {"tick": frames.size(), "at": frame.goal, "from": here.distance_to(frame.goal)}
 	if refused:
 		_refusing = true
@@ -149,11 +162,17 @@ func _log(frame: Dictionary) -> String:
 		return ""
 	if _asked_at < 0:
 		_asked_at = frames.size()
-	var kind := "retarget" if _travelling(before) else "moved" if verdict == "moved" else "accepted"
+	var kind := "retarget" if travelling else "moved" if verdict == "moved" else "accepted"
 	events.append(entry.merged({"kind": kind}))
 	if kind == "retarget" and verdict == "moved":
 		return "Retargeted to safer ground"
 	return {"retarget": "Retargeted", "moved": "Destination moved to safer ground", "accepted": "Destination accepted"}[kind]
+
+
+## O avião planeia aos bocados: o destino mais recente está por decidir enquanto o passo disser
+## `planning` sem veredicto. Uma recusa com `planning` já decidiu o mais recente.
+static func planning(frame: Dictionary) -> bool:
+	return frame.get("planning", false) and frame.get("verdict", "none") == "none"
 
 
 func _common(before: Dictionary, frame: Dictionary) -> PackedStringArray:

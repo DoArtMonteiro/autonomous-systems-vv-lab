@@ -4,7 +4,7 @@ use super::session::{self, Mode, Session};
 use super::vector::{Q, V};
 use super::{WORLDS, world};
 
-const CRAFTS: [Craft; 10] = [
+const CRAFTS: [Craft; 11] = [
     Craft::Foguetao,
     Craft::Saltador,
     Craft::Modulo,
@@ -15,6 +15,7 @@ const CRAFTS: [Craft; 10] = [
     Craft::Garca,
     Craft::Dirigivel,
     Craft::Gannet,
+    Craft::Libelinha,
 ];
 
 fn auto(flight: &Flight, exact: bool) -> Command {
@@ -171,7 +172,7 @@ fn a_parked_vehicle_does_not_creep_or_gain_energy() {
     for craft in CRAFTS {
         let home = match craft {
             Craft::Octo => "tita",
-            Craft::Quad | Craft::Garca | Craft::Dirigivel => "costa",
+            Craft::Quad | Craft::Garca | Craft::Dirigivel | Craft::Libelinha => "costa",
             _ => "sal",
         };
         let mut flight = Flight::open(world(home).unwrap(), craft, Scenario::Salto).unwrap();
@@ -335,12 +336,8 @@ fn drive(name: &str, goal: Option<[i32; 2]>, ticks: u32) -> (session::Frame, u32
 
 #[test]
 fn rover_reaches_the_goal_of_every_world_on_a_planned_route() {
-    let results: Vec<_> = std::thread::scope(|scope| {
-        let jobs: Vec<_> = WORLDS
-            .iter()
-            .map(|(name, _)| scope.spawn(move || (name, drive(name, None, session::MAX_TICKS))))
-            .collect();
-        jobs.into_iter().map(|j| j.join().unwrap()).collect()
+    let results: Vec<_> = parallel(WORLDS, |(name, _)| {
+        (*name, drive(name, None, session::MAX_TICKS))
     });
     for (name, (frame, ticks)) in &results {
         println!(
@@ -370,12 +367,8 @@ fn rover_reaches_most_goals_across_the_worlds() {
                 .map(|[x, y]: [i32; 2]| (*name, [x * 1000, y * 1000]))
         })
         .collect();
-    let results: Vec<_> = std::thread::scope(|scope| {
-        let jobs: Vec<_> = grid
-            .iter()
-            .map(|(name, goal)| scope.spawn(move || drive(name, Some(*goal), session::MAX_TICKS)))
-            .collect();
-        jobs.into_iter().map(|j| j.join().unwrap()).collect()
+    let results: Vec<_> = parallel(&grid, |(name, goal)| {
+        drive(name, Some(*goal), session::MAX_TICKS)
     });
     let mut missed = 0;
     for ((name, goal), (frame, ticks)) in grid.iter().zip(&results) {
@@ -449,14 +442,50 @@ fn compatible() -> Vec<(&'static str, &'static [u8], Craft)> {
         .collect()
 }
 
-fn each<T: Sync>(items: &[T], work: impl Fn(&T) + Sync) {
+/// Vagas partilhadas por todos os testes: cada trabalho guarda um terreno inteiro em memória.
+// Os ensaios de `permit` metem o processo inteiro num limite de 256 MB, e cada avião ocupa uns
+// 16 MB de terreno: com mais lugares a sequência completa passa o limite.
+static SLOTS: (std::sync::Mutex<usize>, std::sync::Condvar) =
+    (std::sync::Mutex::new(4), std::sync::Condvar::new());
+
+struct Slot;
+
+impl Slot {
+    fn take() -> Self {
+        let mut free = SLOTS.0.lock().unwrap();
+        while *free == 0 {
+            free = SLOTS.1.wait(free).unwrap();
+        }
+        *free -= 1;
+        Slot
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        *SLOTS.0.lock().unwrap() += 1;
+        SLOTS.1.notify_one();
+    }
+}
+
+pub fn parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let work = &work;
     std::thread::scope(|scope| {
-        let jobs: Vec<_> = items.iter().map(|i| scope.spawn(move || work(i))).collect();
-        for job in jobs {
-            job.join().unwrap();
-        }
-    });
+        let jobs: Vec<_> = items
+            .iter()
+            .map(|item| {
+                scope.spawn(move || {
+                    let _slot = Slot::take();
+                    work(item)
+                })
+            })
+            .collect();
+        jobs.into_iter().map(|job| job.join().unwrap()).collect()
+    })
+}
+
+fn each<T: Sync>(items: &[T], work: impl Fn(&T) + Sync) {
+    parallel(items, work);
 }
 
 fn two_destinations(wind: bool) {

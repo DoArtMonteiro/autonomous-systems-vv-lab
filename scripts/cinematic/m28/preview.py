@@ -15,24 +15,33 @@ import sys
 SCENE = Path(__file__).resolve().parents[3] / "desktop/cinematic"
 FOLDER = SCENE / "terrain/m28"
 CATALOGUE = json.loads((SCENE / "catalogue28.json").read_text("utf8"))
-ROOT = Path("D:/Dev/BuildCache/vv-play/m29")
+ROOT = Path("D:/Dev/BuildCache/vv-play/m32")
 WHEELS = [(-1.1, 1.0947), (1.1, 1.0947), (-1.1, -0.09), (1.1, -0.09), (-1.1, -1.1647), (1.1, -1.1647)]
 # altura, raio do pé, distância do pé ao plano da tubeira, centro de massa, impulso, curso
 CRAFTS = {"foguetao": (42.0, 8.6, 1.7, 13.5, 2.4, 0.95), "saltador": (13.0, 3.2, 0.9, 4.4, 2.6, 0.62),
           "modulo": (6.6, 4.7, 1.1, 2.5, 2.2, 0.70), "lm": (6.9, 4.18, 0.45, 2.6, 2.2, 0.75),
           "ingenuity": (0.42, 0.47, 0.13, 0.08, 2.0, 0.11), "octo": (1.5, 1.30, 0.25, 0.75, 2.2, 0.22),
           "quad": (0.40, 0.42, 0.16, 0.14, 2.2, 0.10), "garca": (2.9, 2.1, 0.55, 1.15, 2.15, 0.35),
-          "dirigivel": (8.4, 2.4, 0.7, 3.6, 0.8, 0.45), "gannet": (24.0, 4.8, 1.1, 9.0, 2.3, 0.80)}
-ROTORS = ("ingenuity", "octo", "quad", "garca")
+          "dirigivel": (8.4, 2.4, 0.7, 3.6, 0.8, 0.45), "gannet": (24.0, 4.8, 1.1, 9.0, 2.3, 0.80),
+          "libelinha": (3.2, 1.56, 0.30, 1.10, 2.1, 0.20)}
+ROTORS = ("ingenuity", "octo", "quad", "garca", "libelinha")
 # Viram a proa para o destino.
-TURNS = ("quad", "garca", "dirigivel")
+TURNS = ("quad", "garca", "dirigivel", "libelinha")
 # Declive em que cada veículo pousa sem risco de tombar.
-STEEP = {"foguetao": 0.11, "saltador": 0.16, "gannet": 0.16}
+STEEP = {"foguetao": 0.11, "saltador": 0.16, "gannet": 0.16, "libelinha": 0.18}
+# Veículos com cinemática própria, em preview_fleet.py.
+FLEET = ("roaz", "garajau", "caranguejo", "pelicano", "cabra", "marmota", "cegonha")
 # distância entre eixos e entre rodas, centro de massa, curso em repouso e máximo, velocidade, curvatura máxima
 BUGGIES = {"lrv": (2.29, 1.83, 0.62, 0.08, 0.26, 4.2, 0.30), "dune": (2.90, 2.00, 0.74, 0.13, 0.42, 9.5, 0.18),
            "mula": (3.60, 2.60, 1.30, 0.18, 0.55, 6.0, 0.30), "lontra": (4.8, 2.8, 0.90, 0.20, 0.55, 11.0, 0.14)}
 # Segundos parado num destino das demonstrações livres, antes do seguinte.
 PAUSE = 4.0
+
+
+def points(world):
+    """Pontos de percurso e de água do mundo, se os tiver."""
+    found = json.loads((FOLDER / "points.json").read_text("utf8"))
+    return found.get("worlds", found).get(world.name, {})
 
 
 class World:
@@ -65,6 +74,8 @@ class World:
 
     def wet(self, x, y, margin=0.0, water=None):
         """Se o ponto, em metros, está na água ou a menos de `margin` dela."""
+        if water is None and self.meta.get("sea") and self.height(x, y) < 0:
+            return True
         for ax, ay, bx, by, radius in self.meta.get("water", []) if water is None else water:
             dx, dy = bx - ax, by - ay
             t = max(0.0, min(1.0, ((x * 1000 - ax) * dx + (y * 1000 - ay) * dy) / max(1, dx * dx + dy * dy)))
@@ -91,6 +102,10 @@ class World:
                         for j in range(math.floor(low[1] / cell), math.ceil(high[1] / cell) + 1)
                         if self.wet(i * cell, j * cell, 3.0, [capsule])}
         level = {}
+        # Só o hovercraft atravessa o mar.
+        sea = self.meta.get("sea") and getattr(self, "dry", True)
+        # O andarilho não trepa paredes; o passo a meio apanha as que são mais curtas do que a célula.
+        walking = getattr(self, "walking", False)
 
         def h(p):
             if p not in level:
@@ -106,11 +121,15 @@ class World:
             for dx in (-1, 0, 1):
                 for dy in (-1, 0, 1):
                     q = (p[0] + dx, p[1] + dy)
-                    if q == p or max(map(abs, q)) > reach or (q in blocked and q != b):
+                    if q == p or max(map(abs, q)) > reach or q != b and (q in blocked or sea and h(q) < 0.1):
                         continue
                     run = math.hypot(dx, dy)
                     slope = abs(h(q) - h(p)) / (run * cell)
                     new = cost[p] + run * (1 + 30 * slope**2 + (400 if slope > 0.45 else 0))
+                    if walking:
+                        middle = self.height((p[0] + q[0]) * cell / 2, (p[1] + q[1]) * cell / 2)
+                        if max(abs(middle - h(p)), abs(h(q) - middle)) > 0.35 * run * cell:
+                            new += 4000 * run
                     if new < cost.get(q, 1e18):
                         cost[q], back[q] = new, p
                         heapq.heappush(queue, (new + math.dist(q, b), q))
@@ -130,8 +149,7 @@ def targets(world, scenario):
     key = {"circuit": "gates", "summit": "summit", "survey": "survey", "free": "survey", "free-drive": "gates"}.get(scenario)
     if key is None:
         return [[v / 1000 for v in world.meta["goal"]]]
-    found = json.loads((FOLDER / "points.json").read_text("utf8"))
-    found = found.get("worlds", found).get(world.name, {}).get(key)
+    found = points(world).get(key)
     if found is None:
         # Mundo sem pontos de percurso: três lugares entre a partida e os locais do ficheiro.
         start = world.meta["start"][:2]
@@ -242,6 +260,7 @@ def upright(yaw, up):
 def buggy(world, vehicle, scenario):
     """Quatro rodas: a carroçaria segue o plano dos contactos com atraso e as molas absorvem a diferença."""
     base, track, centre, sag, stroke, top, tight = BUGGIES[vehicle]
+    world.dry = vehicle != "lontra"
     route = Route(world, scenario, 0.05)
     x, y = route.points[0]
     ahead_ = route.look[min(2, len(route.look) - 1)]
@@ -257,7 +276,7 @@ def buggy(world, vehicle, scenario):
         wheels = [(x + r * c + f * s, y - r * s + f * c) for r, f in spots]
         h = [world.height(*p) for p in wheels]
         # O hovercraft flutua no mar, cujo fundo fica abaixo do zero.
-        if vehicle == "lontra" and world.name == "costa":
+        if vehicle == "lontra" and (world.name == "costa" or world.meta.get("sea")):
             h = [max(v, 0.0) for v in h]
         now = [sum(h) / 4, (h[0] + h[1] - h[2] - h[3]) / 2 / base, (h[1] + h[3] - h[0] - h[2]) / 2 / track]
         body = [b + (n - b) * k for b, n, k in zip(body, now, (0.70, 0.60, 0.60))] if body else now
@@ -392,7 +411,7 @@ def free(world, craft):
     parked = dict(place=milli(at), attitude=[round(v * 1e6) for v in tilt(lean)], velocity=[0, 0, 0], spin=[0, 0, 0], throttle=0, gimbal=[0, 0],
                   fuel=1000, legs=1000, stroke=milli(strokes), feet=["ground"] * 4, height=0, mode="auto", phase="landed", cause="none",
                   goal=milli(begin), site=milli(begin), slope=round(stand.slope * 1000), margin=round(stand.margin * 1000), touch=[0, 0],
-                  wind=[0, 0], verdict="none", pending=False, need=0, tilt=0)
+                  wind=[0, 0], verdict="none", pending=False, need=0, tilt=400 if craft == "libelinha" else 0)
 
     def wait(frame, seconds):
         nonlocal tick
@@ -421,19 +440,31 @@ def leg(world, craft, start, begin, site, rest, yaws=(0.0, 0.0)):
     away = math.dist(begin, site)
     slow = math.sqrt(9.81 / g) ** 0.7
     ship, winged = craft == "dirigivel", craft == "garca"
+    # O helicóptero não anda de lado: aponta ao destino antes de avançar e, já em voo, vem apontado.
+    lead = 0.0
+    if craft == "libelinha":
+        lead, yaws = (4.5, yaws) if hop else (0.0, (yaws[1], yaws[1]))
     if hop:
         pace = {"ingenuity": 5.0, "quad": 12.0, "garca": 34.0, "dirigivel": 8.0}.get(craft, 9.0 if away < 250 else 16.0)
         length = max(20 * slow, away / pace + (20 if ship or winged else 8))
         top = max(8.0, 0.10 * away) if rotor else max(45.0, 0.30 * away)
         top = 30.0 if ship else min(top, 70.0 if winged else 140.0)
+        length += lead
     else:
         length, top = (20 * slow, 230.0) if start == "descida" else (14 * slow, 20.0 if rotor else 85.0)
+        if craft == "libelinha":
+            length, top = (45.0, 230.0) if start == "descida" else (length, top)
 
     def shape(u):
         # Asas e invólucro sobem cedo e cruzam a uma altura quase constante.
         if winged or ship:
             return smooth(u / 0.22) * smooth((1 - u) / 0.26)
         return math.sin(math.pi * smooth(u)) ** 1.3
+
+    def gone(u):
+        """Fração do percurso horizontal já feita."""
+        held = lead / length
+        return smooth((u - held) / (0.82 - held))
 
     def ground(u):
         return origin.mean + (stand.mean - origin.mean) * smooth(u)
@@ -442,12 +473,12 @@ def leg(world, craft, start, begin, site, rest, yaws=(0.0, 0.0)):
         # Passa acima do relevo do caminho com folga.
         for k in range(4, 37):
             u = k / 40
-            p = [begin[i] + (site[i] - begin[i]) * smooth(u / 0.82) for i in (0, 1)]
+            p = [begin[i] + (site[i] - begin[i]) * gone(u) for i in (0, 1)]
             top = max(top, min(260.0, (world.height(*p) + 6 + foot - ground(u)) / max(0.2, shape(u))))
 
     def place(t):
         u = min(1.0, max(0.0, t / length))
-        x, y = (begin[i] + (site[i] - begin[i]) * smooth(u / 0.82) for i in (0, 1))
+        x, y = (begin[i] + (site[i] - begin[i]) * gone(u) for i in (0, 1))
         if hop:
             h = ground(u) + top * shape(u)
         else:
@@ -459,11 +490,14 @@ def leg(world, craft, start, begin, site, rest, yaws=(0.0, 0.0)):
     still, tilted, _ = origin.pose(99, g)
     turn = (yaws[1] - yaws[0] + math.pi) % math.tau - math.pi
     before = None
+    if craft == "libelinha" and not hop:
+        # Já vem em voo: o primeiro passo tem a velocidade do percurso.
+        before = tuple(2 * a - b for a, b in zip(place(0), place(dt)))
     for tick in range(wait + int(length / dt) + rest):
         t = (tick - wait) * dt
         after = t - length
         feet, strokes, phase, thrust = ["air"] * 4, [0.0] * 4, "transit", 0.0
-        yaw = yaws[0] + turn * smooth((t - 1.0) / 4.0)
+        yaw = yaws[0] + turn * smooth((t - 0.5) / 4.0 if lead else (t - 1.0) / 4.0)
         vector = 0.0
         if t < 0:
             (at, lean, strokes), phase, feet = origin.pose(99, g), "landed", ["ground"] * 4
@@ -512,7 +546,10 @@ def leg(world, craft, start, begin, site, rest, yaws=(0.0, 0.0)):
                    stroke=milli(strokes), feet=feet, height=round(height * 1000), mode="auto", phase=phase, cause="none",
                    goal=milli(site), site=milli(site), slope=round(stand.slope * 1000),
                    margin=round(stand.margin * 1000) if after >= 0 else -1, touch=[700, 100] if after >= 0 else [0, 0], wind=[0, 0],
-                   verdict="accepted", pending=not down, need=0 if down else round(400 * left), tilt=round(vector * 1000),
+                   verdict="accepted", pending=not down, need=0 if down else round(400 * left),
+                   # No helicóptero é a rotação do rotor: parte do ralenti e volta a ele.
+                   tilt=round(1000 - 600 * (smooth((after - 1) / 3) if after >= 0 else 1 - smooth(1 + t) if t < 0 else 0))
+                   if craft == "libelinha" else round(vector * 1000),
                    peak=milli(peak), lean=25 if after >= 0 else 0)
 
 
@@ -522,7 +559,10 @@ def build(name, vehicle, scenario, light=None):
     head = dict(schema="vv-recreational.v3", profile="sem-perfil", session="preview", world=name, vehicle=vehicle,
                 scenario=scenario, engine="nenhum, guião cinemático", synthetic=True,
                 terrain=hashlib.sha256(world.data).hexdigest(), scientific=False)
-    if vehicle in CRAFTS:
+    if vehicle in FLEET or (vehicle, scenario) == ("libelinha", "no-engine"):
+        import preview_fleet
+        frames = preview_fleet.frames(world, vehicle, scenario)
+    elif vehicle in CRAFTS:
         frames = flight(world, vehicle, scenario, entry.get("failure", False))
     else:
         frames = rover(world, scenario) if vehicle == "rover" else buggy(world, vehicle, scenario)

@@ -16,6 +16,15 @@ const SOFT := Color("f4efe6d8")
 const GOOD := Color("9fd8c4")
 const WARN := Color("ffb35c")
 
+## Palavras de cada maneira de andar.
+const WORDS := {
+	"drive": {"verb": "drive", "third": "drives", "doing": "Driving", "you": "You are driving", "on": "drive on"},
+	"fly": {"verb": "fly", "third": "flies", "doing": "Flying", "you": "You are flying", "on": "fly on"},
+	"boat": {"verb": "sail", "third": "sails", "doing": "Under way", "you": "You have the helm", "on": "sail on"},
+	"walker": {"verb": "walk", "third": "walks", "doing": "Walking", "you": "You are walking", "on": "walk on"},
+	"bike": {"verb": "ride", "third": "rides", "doing": "Riding", "you": "You are riding", "on": "ride on"},
+}
+
 var host
 ## Paragens a seguir ao destino atual: {"at": Vector2, "n": número}.
 var queue: Array[Dictionary] = []
@@ -34,6 +43,8 @@ var _done := -1
 var _override := false
 ## Há um pedido à espera da avaliação do motor.
 var _sent := false
+## O motor começou a planear esse pedido e ainda não o decidiu.
+var _studied := false
 ## O pedido em curso é o regresso ao último destino aceite.
 var _back := false
 var _kept := Vector2.ZERO
@@ -49,9 +60,16 @@ var _paint := {}
 var _probe := [Vector2(-1, -1), Transform3D()]
 
 
+func word(key: String) -> String:
+	return WORDS["fly" if host.flying else host.body if WORDS.has(host.body) else "drive"][key]
+
+
 # --- Plano, só em direto ---
 
 func begin(frame: Dictionary) -> void:
+	# O avião de mato escolhe o destino de partida conforme as faixas que tem: a cena usa o do motor.
+	if host.body == "bush" and not host.course.active():
+		host.goal = frame.goal
 	if host.scenario.id in host.timeline.FREE:
 		# Sem destino: o voo repete o objetivo do motor e as rodas pedem o próprio lugar.
 		host.goal = frame.goal if host.flying else Vector2(snappedf(frame.x, 0.001), snappedf(frame.z, 0.001))
@@ -89,15 +107,23 @@ func pick(at: Vector2, append := false) -> void:
 	if append and _target != null and (_done < 0 or not queue.is_empty()):
 		queue.append({"at": at, "n": (queue.back().n if not queue.is_empty() else number) + 1})
 		return
+	# Um pedido ainda em estudo conta como o anterior: se o novo for recusado, volta a ele.
+	if _sent and not _back and host.flying and host.timeline.planning(last):
+		_kept = host.goal
+		_kept_target = _target
+		_kept_done = -1
 	_spare = [queue.duplicate(), number]
 	number = number + 1 if append and _target != null else 1
 	queue.clear()
 	_override = host.course.active()
 	_head(at)
-	if host.rolling and last.phase == "tipped" and host.mode != "auto":
-		host.overlay.say("Rolled over", "Press T to set it upright.", WARN)
+	# No ar o motor avalia o planeio de imediato; só no chão o pedido espera pela reparação.
+	if host.body in ["floatplane", "bush"] and last.get("failed", false) and last.phase in ["landed", "taxi"]:
+		host.overlay.say("Destination not checked yet", "No power: it is checked after repair and may then be refused.", WARN)
+	elif host.rolling and last.phase == "tipped" and host.mode != "auto":
+		host.overlay.say({"boat": "Capsized", "bike": "Bike down"}.get(host.body, "Rolled over"), "Press T to set it upright.", WARN)
 	elif host.mode == "manual" or (host.flying and host.mode == "assist"):
-		host.overlay.say("Destination stored", "Press 3 and it %s there." % ("flies" if host.flying else "drives"), GOOD)
+		host.overlay.say("Destination stored", "Press 3 and it %s there." % word("third"), GOOD)
 
 
 ## Distância a partir da qual um veículo pousado levanta, tal como no motor.
@@ -147,6 +173,9 @@ func here() -> void:
 
 
 func home() -> void:
+	if host.afloat():
+		pick(preload("res://scripts/m28_catalogue.gd").points(host.terrain.meta.name).moor)
+		return
 	pick(Vector2(host.terrain.meta.start[0], -host.terrain.meta.start[1]) / 1000.0)
 
 
@@ -168,6 +197,7 @@ func _aim(at: Vector2) -> void:
 	host.goal = at
 	halt = false # Um destino novo anula uma paragem ainda por enviar.
 	_sent = true
+	_studied = false
 	_back = false
 
 
@@ -176,7 +206,16 @@ func received(frame: Dictionary, tick: int) -> void:
 	if frame.goal.distance_to(host.goal) >= 0.0015:
 		return # Resposta a um comando anterior ao último pedido.
 	if _sent:
+		if host.timeline.planning(frame):
+			_studied = true
+			return # Espera pela decisão.
 		_sent = false
+		# O motor largou o planeamento sem o decidir, por uma avaria a meio.
+		var dropped: bool = _studied and frame.get("verdict", "none") == "none" and not frame.get("pending", false) and not frame.get("halted", false)
+		_studied = false
+		if dropped:
+			_drop(tick)
+			return
 		if host.timeline.WHY.has(frame.get("verdict", "none")):
 			if not _back:
 				_refused(tick)
@@ -186,6 +225,9 @@ func received(frame: Dictionary, tick: int) -> void:
 		if not _back:
 			_kept_target = _target
 			_kept_done = -1
+	elif _target != null and _done < 0 and not frame.get("pending", true) and host.timeline.WHY.has(frame.get("verdict", "none")):
+		# Recusa tardia, por exemplo depois de reparar o motor: não há destino anterior a repor.
+		_drop(tick)
 	if _target != null and _done < 0 and _reached(frame):
 		_done = tick
 		_kept_done = tick
@@ -200,6 +242,16 @@ func received(frame: Dictionary, tick: int) -> void:
 	elif _override and host.course.active() and host.course.next() != null:
 		_override = false
 		_head(host.course.next())
+
+
+## O destino atual caiu: segue para a paragem seguinte ou para o percurso do cenário, se os houver.
+func _drop(tick: int) -> void:
+	_kept_target = null
+	if not queue.is_empty() or _override and host.course.active():
+		_done = tick
+	else:
+		_target = null
+		_override = false
 
 
 ## Uma recusa mantém o destino anterior e não faz perder as paragens seguintes.
@@ -227,6 +279,9 @@ func _reached(frame: Dictionary) -> bool:
 
 
 func _close() -> float:
+	# O hidroavião para onde a corrida na água acaba.
+	if host.body == "floatplane":
+		return 45.0
 	# O motor dá o destino por cumprido até 12 m do local (CAPTURE em pilot.rs).
 	return maxf(13.0, 2.5 * host.craft.spec.foot) if host.flying else 4.0
 
@@ -290,12 +345,13 @@ func report(state: Dictionary, cursor: float) -> Dictionary:
 	var out := {"title": "", "detail": "", "tint": TEXT, "progress": -1.0}
 	var line = host.timeline
 	var live: bool = host.live
-	var verb := "fly" if host.flying else "drive"
+	var verb := word("verb")
+	var floats: bool = host.body == "floatplane"
 	var asked := _asked(cursor)
 	var refusal := _refusal(cursor)
 	var last: Dictionary = line.event(["accepted", "moved", "retarget"], cursor)
 	if state.phase in ["tipped", "lost"]:
-		out.title = "Vehicle lost" if state.phase == "lost" else "Tipped over" if host.flying else "Rolled over"
+		out.title = "Vehicle lost" if state.phase == "lost" else "Capsized" if host.afloat() else "Tipped over" if host.flying else "Bike down" if host.body == "bike" else "Rolled over"
 		out.tint = BAD
 		if state.cause == "water":
 			out.detail = "Came down in the water"
@@ -305,23 +361,34 @@ func report(state: Dictionary, cursor: float) -> Dictionary:
 	if not refusal.is_empty():
 		out.title = "Refused: " + line.WHY[refusal.reason]
 		out.tint = BAD
-		out.detail = "Keeping the previous destination" if asked else "Pick another spot"
+		out.detail = "Keeping the previous destination" if state.get("planning", false) or asked and state.get("pending", true) else "Pick another spot"
+		return out
+	# Depois de uma recusa com um pedido anterior ainda em estudo, o passo continua a dizer `planning`.
+	if host.flying and state.get("planning", false):
+		out.title = "Planning the route"
+		# Só se planeia com o avião parado.
+		out.detail = "Once the plane stops" if Vector2(state.velocity.x, state.velocity.z).length() >= 0.5 else "Looking for a way there"
 		return out
 	var parked: bool = state.phase == "landed" if host.flying else state.phase == "arrived" or (state.mode == "manual" and absf(state.speed) < 0.3)
 	if state.get("detour") != null and not parked:
 		var waiting: bool = state.get("pending", false) and not state.get("halted", false)
+		if state.failed and line.unpowered:
+			out.title = "Coming down without the engine"
+			out.detail = "Aiming for %s within reach" % ("open water" if floats else "firm ground")
+			out.tint = WARN
+			return out
 		out.title = "Landing to refuel" if waiting else "Landing here"
-		out.detail = "Not enough left to reach the destination. It flies on afterwards." if waiting else "Looking for firm ground below"
+		out.detail = "Not enough left to reach the destination. It flies on afterwards." if waiting else "Looking for open water below" if floats else "Looking for firm ground below"
 		out.tint = WARN if waiting else TEXT
 		return out
 	if not asked and parked and host.flying and state.get("halted", false) and not line.event(["landed"], cursor).is_empty():
-		out.title = "Landed here"
+		out.title = "Down here" if floats else "Landed here"
 		out.tint = GOOD
 		out.detail = "" if not live else "The course goes on in a moment" if host.course.active() and host.course.next() != null else "Click another place to fly on" if state.mode == "auto" else "Click a place, then press 3 to fly there"
 		return out
 	if not asked:
 		var still: bool = parked or (not host.flying and absf(state.speed) < 0.3)
-		out.title = "Parked, waiting for a destination" if still else "You are flying" if host.flying and state.mode != "auto" else "Landing here" if host.flying else "Stopping"
+		out.title = ("Moored" if host.afloat() else "Parked") + ", waiting for a destination" if still else word("you") if host.flying and state.mode != "auto" else "Landing here" if host.flying else "Stopping"
 		out.detail = "Click anywhere to %s there" % verb if live else ""
 		return out
 	var gap := distance(state)
@@ -336,6 +403,10 @@ func report(state: Dictionary, cursor: float) -> Dictionary:
 			if pending and state.mode != "auto":
 				out.title = "Destination stored"
 				out.detail = "Press 3 and it flies there  ·  %.0f m" % gap if live else "%.0f m away" % gap
+			elif pending and state.failed and line.unpowered:
+				out.title = "Down safely without the engine"
+				# O motor só verifica o percurso com energia: depois da reparação ainda o pode recusar.
+				out.detail = "%.0f m short  ·  press F; checked then, may be refused" % gap if live else "%.0f m short of the mark" % gap
 			elif pending and leaves(state) > state.fuel:
 				out.title = "Refuelling, leaves at %d%%" % ceili(leaves(state) * 100.0)
 				out.detail = "%d%% on board  ·  %.0f m to fly" % [int(state.fuel * 100), gap]
@@ -347,21 +418,21 @@ func report(state: Dictionary, cursor: float) -> Dictionary:
 			else:
 				var down: Dictionary = line.event(["landed"], cursor)
 				if not down.is_empty() and down.tick >= last.get("tick", 0):
-					out.title = "Landed %.1f m from the mark" % down.miss
+					out.title = ("On the water, %.0f m from the mark" if floats else "Landed %.1f m from the mark") % down.miss
 					out.tint = GOOD
 				else:
 					out.title = "Parked at the destination" if gap < _close() else "Parked"
 				out.detail = ("Click another place to fly on" if state.mode == "auto" else "Click a place, then press 3") if live else ""
 			return out
 		if state.mode != "auto":
-			out.title = "You are flying"
+			out.title = word("you")
 			out.detail = "%.0f m to the mark" % gap + ("  ·  press 3 and it flies there" if live else "")
 			out.progress = -1.0
 			return out
-		out.title = "Retargeted" if fresh else {"ascent": "Taking off", "final": "Final approach"}.get(state.phase, "Flying")
+		out.title = "Retargeted" if fresh else {"ascent": "Taking off", "final": "Final approach", "taxi": "Taxiing" if host.body == "bush" else "Taxiing on the water"}.get(state.phase, "Flying")
 		out.detail = _to_go(state, cursor, gap)
 		if state.get("need", 0.0) > 0.0:
-			out.detail += "  ·  needs %d%% %s" % [ceili(minf(state.need, 1.0) * 100.0), "battery" if host.craft.rotor else "fuel"]
+			out.detail += "  ·  needs %d%% %s" % [ceili(minf(state.need, 1.0) * 100.0), "battery" if host.craft.electric else "fuel"]
 		return out
 	var short: bool = state.get("unreachable", false)
 	if state.phase == "stuck":
@@ -371,14 +442,14 @@ func report(state: Dictionary, cursor: float) -> Dictionary:
 	elif parked and (state.phase == "arrived" or gap < 3.0):
 		out.title = "Closest point reached" if short else "Arrived %.1f m from the mark" % Vector2(state.x, state.z).distance_to(state.goal)
 		out.tint = WARN if short else GOOD
-		out.detail = "Click another place to drive on" if live else ""
+		out.detail = "Click another place to %s" % word("on") if live else ""
 		out.progress = -1.0
 	elif state.mode == "manual":
-		out.title = "Destination stored" if parked else "You are driving"
-		out.detail = "%.0f m to the mark" % gap + ("  ·  press 3 and it drives there" if live else "")
+		out.title = "Destination stored" if parked else word("you")
+		out.detail = "%.0f m to the mark" % gap + ("  ·  press 3 and it %s there" % word("third") if live else "")
 		out.progress = -1.0
 	else:
-		out.title = "Retargeted" if fresh else "Driving to the closest point" if short else "Driving"
+		out.title = "Retargeted" if fresh else "%s to the closest point" % word("doing") if short else word("doing")
 		out.detail = _to_go(state, cursor, gap)
 		if short:
 			out.tint = WARN
@@ -408,13 +479,12 @@ func upcoming() -> String:
 
 # --- Ponto sob o rato ---
 
-## Primeiro ponto do terreno na direção do rato, ou null. Passo mais largo com a distância.
-## Altura do que se vê: o solo ou, na costa, o mar, cujo fundo fica abaixo.
+## Altura do que se vê: o solo ou o mar, cujo fundo fica abaixo.
 func _surface(x: float, z: float) -> float:
-	var height: float = host.terrain.height(x, z)
-	return maxf(height, 0.0) if host.terrain.meta.name == "costa" else height
+	return host.terrain.surface(x, z)
 
 
+## Primeiro ponto do terreno na direção do rato, ou null. Passo mais largo com a distância.
 func ground(at: Vector2) -> Variant:
 	var terrain = host.terrain
 	var origin: Vector3 = host.camera.project_ray_origin(at)
@@ -444,6 +514,8 @@ func ground(at: Vector2) -> Variant:
 
 ## Água do mundo: cápsulas [ax, ay, bx, by, raio] em milímetros, nos eixos do motor.
 func wet(at: Vector2) -> bool:
+	if host.terrain.meta.get("sea", false) and host.terrain.height(at.x, at.y) < 0.0:
+		return true
 	for c in host.terrain.meta.get("water", []):
 		var near := Geometry2D.get_closest_point_to_segment(at, Vector2(c[0], -c[1]) / 1000.0, Vector2(c[2], -c[3]) / 1000.0)
 		if at.distance_to(near) < c[4] / 1000.0:
@@ -456,6 +528,11 @@ func _judge(at: Vector2) -> Array:
 	var terrain = host.terrain
 	if maxf(absf(at.x), absf(at.y)) > edge():
 		return [false, "outside the area"]
+	if host.afloat():
+		# O calado e o comprimento das corridas são do motor; aqui só se distingue terra de água.
+		if not wet(at):
+			return [false, "land, it needs open water" if host.flying else "land, will stop offshore"]
+		return [true, "open water"]
 	if wet(at):
 		if host.rolling and host.buggy.spec.has("hover"):
 			return [true, "open water, can hover there"]
@@ -545,12 +622,13 @@ func show_state(state: Dictionary, cursor: float) -> void:
 	if down != null and state.phase not in ["lost", "tipped"]:
 		_ring("divert", down, base, Color(WARN, 0.9))
 		labels.append({"at": down, "text": "Refuelling stop" if state.get("pending", false) and not state.get("halted", false) else "Landing here", "tint": WARN, "lift": 1.6})
-	if _asked(cursor) and state.phase not in ["lost", "tipped"]:
+	var planning: bool = host.flying and host.timeline.planning(state)
+	if (_asked(cursor) or planning) and state.phase not in ["lost", "tipped"]:
 		var goal: Vector2 = host.goal
 		spot = goal
 		var route: PackedVector2Array = state.get("route", PackedVector2Array())
 		var short: bool = state.get("unreachable", false) and route.size() > 0 and state.goal.distance_to(goal) < 0.002
-		if host.flying and state.goal.distance_to(goal) < 0.002:
+		if host.flying and not planning and state.goal.distance_to(goal) < 0.002:
 			spot = state.site
 		elif short:
 			spot = route[route.size() - 1]
@@ -564,7 +642,7 @@ func show_state(state: Dictionary, cursor: float) -> void:
 			_ring("asked", goal, base * 0.55, Color(PALE, 0.85), true)
 			_link("moved", goal, spot, Color(PALE, 0.8))
 			labels.append({"at": goal, "text": "Out of reach" if short else "You pointed here", "tint": SOFT, "lift": 1.0})
-		labels.append({"at": spot, "text": "Stop %d" % number if not queue.is_empty() else "Closest point" if short else "Safer ground" if moved else "Destination",
+		labels.append({"at": spot, "text": "Stop %d" % number if not queue.is_empty() else "Closest point" if short else ("Clearer water" if host.afloat() else "Safer ground") if moved else "Destination",
 			"tint": GOOD, "lift": 2.0, "gap": gap, "main": true})
 	var refusal := _refusal(cursor)
 	if not refusal.is_empty():

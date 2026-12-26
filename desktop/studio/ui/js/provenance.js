@@ -4,7 +4,7 @@
 import { h, clear, icon, shortHash, num, prose } from './dom.js';
 import { api } from './api.js';
 import { toast, errorText } from './ui.js';
-import { offWhenSuspended, suspendedNote } from './runs.js';
+import { offWhenSuspended, suspended, suspendedNote } from './runs.js';
 
 /** Puts the current verdicts next to the stored outcome on the run page (null removes the note). */
 function markStoredVerdicts(detail) {
@@ -20,8 +20,16 @@ export function provenancePanel(runId, record, meta) {
   const exportOut = h('div', { class: 'export-out', 'aria-live': 'polite' });
   const replayBtn = h('button', { type: 'button', class: 'btn', 'data-action': 'replay', onclick: () => doReplay() }, icon('replay'), 'Recompute and verify');
   offWhenSuspended(replayBtn);
-  const exportBtn = h('button', { type: 'button', class: 'btn', onclick: () => doExport() }, icon('export'), 'Export evidence…');
-  offWhenSuspended(exportBtn);
+  // A build that may not run still packages a stored run, without recomputing it, and says so. A recording
+  // included with the Studio has no library entry to package.
+  const unchecked = suspended();
+  const exportBtn = h('button', { type: 'button', class: 'btn', 'data-action': 'export', onclick: () => doExport() }, icon('export'), unchecked ? 'Export without recomputing…' : 'Export evidence…');
+  if (unchecked) {
+    exportBtn.disabled = runId.startsWith('included-');
+    exportBtn.title = exportBtn.disabled
+      ? 'This recording is included with the Studio and is not in the library, so there is nothing to package'
+      : 'Packages the stored files after a partial consistency check. The results are not recomputed, and the package is not verified evidence';
+  }
 
   async function doReplay() {
     replayBtn.disabled = true;
@@ -62,7 +70,7 @@ export function provenancePanel(runId, record, meta) {
       const path = await api.exportEvidence(runId, true);
       clear(exportOut);
       if (path) {
-        exportOut.append(h('p', null, 'Evidence package written to ', h('span', { class: 'mono' }, path), ' ',
+        exportOut.append(h('p', null, unchecked ? 'Package written, not recomputed and not a verification: ' : 'Evidence package written to ', h('span', { class: 'mono' }, path), ' ',
           h('button', { type: 'button', class: 'link', onclick: () => api.reveal(path).catch((e) => toast(errorText(e), 'error')) }, 'Show in Explorer')));
       } else {
         exportOut.append(h('p', { class: 'dim' }, 'Export cancelled.'));
@@ -76,7 +84,7 @@ export function provenancePanel(runId, record, meta) {
 
   const raw = h('details', { class: 'raw' },
     h('summary', null, 'Advanced: raw record JSON'),
-    h('p', { class: 'dim small' }, 'The record exactly as the domain host wrote it. Large; rendered on demand.'));
+    h('p', { class: 'dim small' }, 'The record as it is stored now. Large; rendered on demand.'));
   raw.addEventListener('toggle', () => {
     if (raw.open && !raw.querySelector('pre')) {
       raw.append(h('pre', { class: 'mono raw-pre', tabindex: '0' }, JSON.stringify(record, null, 2)));
@@ -86,9 +94,9 @@ export function provenancePanel(runId, record, meta) {
   const req = record.request;
   return h('div', { class: 'prov' },
     h('div', { class: 'prov-actions' }, replayBtn, exportBtn),
-    suspendedNote(),
     replayOut,
     exportOut,
+    suspendedNote(),
     h('table', { class: 'kv' }, h('tbody', null,
       row('Run id', runId),
       row('Created (UTC, library metadata)', meta ? meta.created_utc : 'n/a'),

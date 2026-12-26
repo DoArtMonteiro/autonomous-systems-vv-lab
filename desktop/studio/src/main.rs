@@ -325,8 +325,9 @@ async fn export_evidence(
     choose: bool,
 ) -> Result<Option<String>, PlatformError> {
     let p = state.platform()?;
-    // The package is replayed first, so its default name (with -REJECTED or -EARLIER-BUILD when
-    // they apply) is known when the dialog opens: the platform's name logic is used for both.
+    // The package is made first (replayed, or checked without recomputing), so its default name
+    // (with -REJECTED, -EARLIER-BUILD or -NOT-RECOMPUTED when they apply) is known when the dialog
+    // opens: the platform's name logic is used for both.
     let exported = blocking(move || {
         if choose {
             p.export_evidence_with(&run_id, |name| {
@@ -388,16 +389,8 @@ async fn save_scenario(
     requests: Vec<RunRequest>,
 ) -> Result<SavedScenario, PlatformError> {
     let p = state.platform()?;
-    blocking(move || {
-        // Only requests the platform accepts are saved, so a saved scenario always reopens.
-        for r in &requests {
-            p.validate(r)?;
-        }
-        p.library()
-            .save_scenario(&name, &notes, requests)
-            .map_err(err)
-    })
-    .await
+    // The platform decides what a request must pass to be saved.
+    blocking(move || p.save_scenario(&name, &notes, requests)).await
 }
 
 #[tauri::command]

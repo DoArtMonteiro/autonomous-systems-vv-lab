@@ -35,11 +35,11 @@ sys.path.insert(0, str(HERE.parents[2] / "scripts/cinematic"))
 import package_horizon
 UI = HERE.parent / "ui"
 CINEMATIC = HERE.parents[1] / "cinematic"
-CACHE = Path("D:/Dev/BuildCache/vv-play/m29")
+CACHE = Path("D:/Dev/BuildCache/vv-play/m31")  # o Python embebido e o Studio de desenvolvimento do M31
 # The verified download that scripts/cinematic/package_horizon.py packages.
 EMBED = CACHE / "dl-python/python-3.14.11-embeddable-amd64.zip"
-OUT = CACHE / "studio"
-EXE = OUT.parent / "studio-target/debug/vv-studio.exe"
+OUT = Path("D:/Dev/BuildCache/vv-play/m32/studio")
+EXE = CACHE / "studio-target/debug/vv-studio.exe"
 ORIGIN = "https://studio-fixture.test"
 CATALOGUE = json.loads((CINEMATIC / "catalogue28.json").read_text("utf-8"))
 APPROVE = "desktop\\AprovarHorizonte28.cmd"
@@ -106,45 +106,19 @@ def state(**over):
     return json.loads(json.dumps(base | over))
 
 
-# ----------------------------------------------------------------------------- placeholder previews
+# ----------------------------------------------------------------------------- previews
 
-SHAPES = {
-    "hovercraft": '<path d="M340 470 L900 470 L960 540 L300 540 Z"/><rect x="300" y="540" width="660" height="60" rx="30"/>',
-    "rovers": '<rect x="420" y="430" width="440" height="110" rx="12"/><rect x="600" y="300" width="26" height="140"/><rect x="560" y="260" width="110" height="60"/>'
-              '<circle cx="440" cy="590" r="62"/><circle cx="640" cy="590" r="62"/><circle cx="840" cy="590" r="62"/>',
-    "buggies": '<path d="M360 520 L520 380 L760 380 L900 500 L900 545 L360 560 Z"/><circle cx="430" cy="585" r="80"/><circle cx="850" cy="585" r="80"/>',
-    "landers": '<rect x="520" y="260" width="240" height="200" rx="18"/><rect x="480" y="440" width="320" height="90"/>'
-               '<path d="M500 520 L390 660 M780 520 L890 660 M590 530 L560 660 M690 530 L720 660" stroke-width="20" fill="none"/>',
-    "rockets": '<rect x="590" y="110" width="100" height="470" rx="40"/><path d="M595 520 L500 660 M685 520 L780 660" stroke-width="20" fill="none"/>',
-    "rotorcraft": '<rect x="560" y="400" width="160" height="110" rx="20"/><rect x="350" y="300" width="580" height="16"/><rect x="380" y="350" width="520" height="16"/>'
-                  '<path d="M640 300 V400 M580 500 L520 640 M700 500 L760 640" stroke-width="16" fill="none"/>',
-    "winged": '<path d="M300 420 L620 380 L980 420 L980 440 L300 440 Z"/><rect x="560" y="360" width="140" height="150" rx="60"/><rect x="290" y="330" width="30" height="110"/><rect x="960" y="330" width="30" height="110"/>',
-    "airships": '<ellipse cx="640" cy="340" rx="330" ry="110"/><rect x="560" y="450" width="160" height="60" rx="16"/>',
-}
-
-
-def placeholders(browser, folder):
-    """Stand-ins for the previews the lead renders later: vehicle silhouettes, and the M28 menu
-    pictures for the worlds that have one. `octo` and two worlds stay without, on purpose."""
+def previews_into(folder):
+    """The previews the Studio ships, except the one of `octo`, whose absence the page must handle."""
     folder.mkdir(parents=True, exist_ok=True)
-    page = browser.new_page(viewport={"width": 1280, "height": 800})
-    for n, v in enumerate(CATALOGUE["vehicles"]):
-        target = folder / f"vehicle-{v['id']}.jpg"
-        if v["id"] == "octo":
-            target.unlink(missing_ok=True)
-            continue
-        hue = (18, 28, 210, 250, 200, 32, 14, 24, 40)[n % 9]
-        page.set_content(f'<body style="margin:0"><svg width="1280" height="800" viewBox="0 0 1280 800">'
-                         f'<rect width="1280" height="800" fill="hsl({hue},30%,28%)"/><rect y="600" width="1280" height="200" fill="hsl({hue},28%,44%)"/>'
-                         f'<path d="M0 600 L260 500 L520 600 L900 470 L1280 600 Z" fill="hsl({hue},26%,36%)"/>'
-                         f'<g fill="#e7e2d8" stroke="#e7e2d8">{SHAPES[v["category"]]}</g>'
-                         f'<text x="40" y="70" font="28px sans-serif" fill="#ffffff80">placeholder: {v["id"]}</text></svg></body>')
-        page.screenshot(path=str(target), type="jpeg", quality=80)
-    page.close()
-    for w in CATALOGUE["worlds"]:
-        source = CINEMATIC / f"assets/m28/menu-{w['id']}.jpg"
-        if source.is_file():
-            shutil.copyfile(source, folder / f"world-{w['id']}.jpg")
+    source = CINEMATIC / "assets/m28/previews"
+    for kind, items in (("vehicle", CATALOGUE["vehicles"]), ("world", CATALOGUE["worlds"])):
+        for item in items:
+            name = f"{kind}-{item['id']}.jpg"
+            if item["id"] == "octo":
+                (folder / name).unlink(missing_ok=True)
+            else:
+                shutil.copyfile(source / name, folder / name)
 
 
 # ----------------------------------------------------------------------------- browser
@@ -173,7 +147,10 @@ BRIDGE = """
     list_environments: () => ({ environments: [], rejected: [] }),
     cinematic_status: () => ({ installed: false }),
     horizon_module_status: () => ({ installed: false, verified: false, version: null, reason: null, disk_bytes: 0 }),
-    validate: ({ request }) => (opt.execution && opt.execution.allowed ? request : refused()), save_scenario: refused,
+    validate: ({ request }) => (opt.execution && opt.execution.allowed ? request : refused()),
+    // Guardar um cenário e exportar não calculam nada com a execução suspensa, e o processo nativo aceita-os.
+    save_scenario: (a) => { window.__calls.push(['save', a.name, a.requests]); return { schema: 'vv-scenario.v1', id: '0'.repeat(12), name: a.name, notes: a.notes, requests: a.requests, created_utc: '2026-12-24T00:00:00Z' }; },
+    export_evidence: ({ runId }) => { window.__calls.push(['export', runId]); return runId + '-evidence-NOT-RECOMPUTED.zip'; },
     record: ({ runId }) => (opt.records && opt.records[runId]) || fail('run ' + runId + ' is not in the library', 'not_found'),
     list_runs: () => opt.runs || [], list_scenarios: () => [], list_comparisons: () => [], list_claims: () => [], list_investigations: () => [], list_evidence: () => [],
     horizon_running: () => { if (opt.available === null) return fail('unknown command'); return { available: opt.available, running: !!session, action: session && session.action }; },
@@ -258,7 +235,8 @@ def fits(page, label, all_choices=True):
 
 def browser_tests(out):
     out.mkdir(parents=True, exist_ok=True)
-    previews = out / "placeholders"
+    previews = out / "previews"
+    previews_into(previews)
     passed = []
 
     def ok(name):
@@ -267,7 +245,6 @@ def browser_tests(out):
 
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True)
-        placeholders(browser, previews)
 
         context, page, errors = open_page(browser, previews, (1440, 900))
         expect(page.locator("#view-play .play")).to_be_visible()
@@ -276,9 +253,9 @@ def browser_tests(out):
         assert page.locator(".nav-btn:not([hidden])").nth(1).inner_text() == "Play"
         ok("Play opens with no domain host, second in the navigation")
 
-        assert page.locator(".veh").count() == len(CATALOGUE["vehicles"]) == 15
+        assert page.locator(".veh").count() == len(CATALOGUE["vehicles"]) == 23
         assert page.locator(".play-cat h3").all_inner_texts() == [c["name"] for c in CATALOGUE["categories"]]
-        assert page.locator(".world").count() == len(CATALOGUE["worlds"]) == 11
+        assert page.locator(".world").count() == len(CATALOGUE["worlds"]) == 12
         expect(radio(page, "Vehicle", "lrv")).to_have_attribute("aria-checked", "true")
         expect(radio(page, "World", "colinas")).to_have_attribute("aria-checked", "true")
         expect(radio(page, "Scenario", "summit")).to_have_attribute("aria-checked", "true")
@@ -568,9 +545,9 @@ def native_tests(exe, out):
     out.mkdir(parents=True, exist_ok=True)
     if studio_launch.embedded_identifiers(exe) != {studio_launch.DEV_IDENTIFIER}:
         raise studio_launch.IsolationError("expected the development Studio")
-    previews_source = out / "placeholders"
+    previews_source = out / "previews"
     if not (previews_source / "vehicle-lrv.jpg").is_file():
-        raise SystemExit("run the browser mode first: it makes the placeholder previews")
+        raise SystemExit("run the browser mode first: it copies the previews")
     stub = stub_folder(out)
     previews = stub / "cinematic/assets/m28/previews"
     shutil.copytree(previews_source, previews)
@@ -723,8 +700,8 @@ if __name__ == "__main__":
     parser.add_argument("--out", type=Path, default=OUT)
     parser.add_argument("--exe", type=Path, default=EXE)
     args = parser.parse_args()
-    if not args.out.resolve().is_relative_to(CACHE.resolve()):
-        parser.error(f"use a folder under {CACHE}")
+    if not args.out.resolve().is_relative_to(OUT.parent.resolve()):
+        parser.error(f"use a folder under {OUT.parent}")
     sys.stdout.reconfigure(encoding="utf-8")
     if args.mode == "browser":
         browser_tests(args.out.resolve())

@@ -31,7 +31,7 @@ func follow(rover: Node3D, state: Dictionary, keys: Vector3, dt: float) -> void:
 func _arrival(craft: Vector3, goal: Vector2, heading: float, size: float, wider: float, dt: float) -> void:
 	var instant := not _ready_once
 	_ready_once = true
-	var mark := Vector3(goal.x, terrain.height(goal.x, goal.y), goal.y)
+	var mark := Vector3(goal.x, terrain.surface(goal.x, goal.y), goal.y)
 	var line := Vector2(mark.x - craft.x, mark.z - craft.z)
 	var gap := line.length()
 	var ahead := Vector3(sin(heading), 0.0, -cos(heading))
@@ -49,13 +49,13 @@ func _arrival(craft: Vector3, goal: Vector2, heading: float, size: float, wider:
 	for seen in [mark + Vector3.UP * 0.5, craft]:
 		for i in range(0, 10):
 			var p := eye.lerp(seen, i / 12.0)
-			var short: float = terrain.height(p.x, p.z) + 0.8 - p.y
+			var short: float = terrain.surface(p.x, p.z) + 0.8 - p.y
 			if short > 0.0:
 				eye.y += short / (1.0 - i / 12.0)
 		if seen != craft:
 			eye.y = minf(eye.y, ceiling)
 	position = eye if instant else position.lerp(eye, 1.0 - exp(-4.0 * dt))
-	position.y = maxf(position.y, terrain.height(position.x, position.z) + 0.6)
+	position.y = maxf(position.y, terrain.surface(position.x, position.z) + 0.6)
 	# Enquadra a parte de baixo e de trás do veículo, que de outro modo ficaria cortada.
 	var near := (craft - (Vector3.UP + ahead) * size * 0.3 - position).normalized()
 	var far := (mark - position).normalized()
@@ -72,6 +72,6 @@ func roam(keys: Vector3, dt: float, pace: float) -> void:
 	var reach: float = terrain.half - 2.0
 	var next := position + basis * keys * dt * pace * (3.0 if Input.is_key_pressed(KEY_SHIFT) else 1.0)
 	next = next.clamp(Vector3(-reach, -200, -reach), Vector3(reach, 700, reach))
-	next.y = maxf(next.y, terrain.height(next.x, next.z) + 0.4)
+	next.y = maxf(next.y, terrain.surface(next.x, next.z) + 0.4)
 	position = next
 	fov = 58

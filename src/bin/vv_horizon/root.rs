@@ -5,7 +5,7 @@ use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-const DEVELOPMENT: &str = "D:/Dev/BuildCache/vv-play/m29";
+const DEVELOPMENT: &str = "D:/Dev/BuildCache/vv-play/m32";
 /// Só o módulo instalado tem este ficheiro na pasta acima de `engine/`.
 const MARKER: &str = "vv-horizon-module.json";
 const REPARSE_POINT: u32 = 0x400;

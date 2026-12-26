@@ -1,4 +1,4 @@
-// Home: what you can do here and how to begin. One picture of the simulator with four ready-made
+// Home: what you can do here and how to begin. One picture of the simulator with ready-made
 // sessions, the four kinds of thing the Studio shows and what each establishes, the latest
 // recordings, and the way into the Lab. It works before the simulation platform has started, and it
 // states no result: results belong to a recording or to a run record.
@@ -16,9 +16,13 @@ let drawing = 0; // the newest render; an older one finishing late is dropped
 
 /** The ready-made sessions of the simulator's catalogue (a test keeps the two lists equal). */
 export const SESSIONS = [
+  { id: 'sail', title: 'Sail between islands', where: 'Yacht in the Mist Archipelago', summary: 'Click open water. The yacht trims its sails and tacks there against the wind.' },
+  { id: 'seaplane', title: 'Fly from the water', where: 'Floatplane in the Mist Archipelago', summary: 'Take off from the bay, fly around the volcano and alight on another channel.' },
+  { id: 'bush', title: 'Fly from a meadow', where: 'Bush plane in the Mist Archipelago', summary: 'Click clear ground on the island. The plane taxis out, takes off and lands there.' },
+  { id: 'walk', title: 'Walk on six legs', where: 'Walker in Slab Canyon', summary: 'Six legs place each foot between the rocks. Point ahead and it finds the way.' },
+  { id: 'ride', title: 'Ride a trail bike', where: 'Trail bike in the Iron Hills', summary: 'Six gates across red hills. The bike leans into every turn on its way round.' },
+  { id: 'autorotate', title: 'Land without an engine', where: 'Helicopter over Alta Serra', summary: 'The engine stops high above the valley. The rotor keeps enough speed for one landing.' },
   { id: 'tour', title: 'Fly anywhere', where: 'Hopper on the Sea of Serenity', summary: 'Click a crater rim. The hopper takes off, flies there and lands. Then pick the next one.' },
-  { id: 'cross', title: 'Cross on wings', where: 'Tiltrotor over Alta Serra', summary: 'Lift off beside the lake, tilt into cruise and land wherever you point.' },
-  { id: 'drive', title: 'Point and drive', where: 'Rover in the Iron Hills', summary: 'Pick a ridge. The rover plans a way around the rocks and drives there.' },
   { id: 'booster', title: 'Land a booster', where: 'First stage at Marisma Spaceport', summary: 'Bring a 42 m first stage down on the coastal pad.' },
 ];
 
@@ -51,7 +55,7 @@ function hero() {
     h('div', { class: 'home-shots', 'aria-hidden': 'true' }, pictures),
     h('div', { class: 'home-say' },
       h('h1', null, 'Point at a place. Go there.'),
-      h('p', { class: 'home-lead' }, 'Choose a vehicle and a world, click the ground, and it travels and lands where you pointed. Then point somewhere else.'),
+      h('p', { class: 'home-lead' }, 'Choose a vehicle and a world, click a place, and it goes there by land, water or air. Then point somewhere else.'),
       h('div', { class: 'home-start' },
         h('button', { type: 'button', class: 'btn btn-primary btn-lg', dataset: { action: 'play' }, onclick: () => navigate('play') }, 'Start playing'),
         h('button', { type: 'button', class: 'btn btn-lg btn-onpic', dataset: { action: 'missions' }, onclick: () => navigate('missions') }, 'Watch a recorded mission')),

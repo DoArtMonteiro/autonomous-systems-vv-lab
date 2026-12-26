@@ -55,25 +55,137 @@ class Roots(unittest.TestCase):
                 if case["launcher"] == "refused":
                     self.assertRaises(SystemExit, app.installation, package)
                     continue
-                expected = data / "horizon" if case["launcher"] == "module" else Path("D:/Dev/BuildCache/vv-play/m29")
+                expected = data / "horizon" if case["launcher"] == "module" else Path("D:/Dev/BuildCache/vv-play/m32")
                 self.assertEqual(app.installation(package)["root"], expected)
 
 
-class Demos(unittest.TestCase):
-    """Cada combinação que o lançador aceita tem uma demonstração que chega ao fim. Nada é escrito."""
+PARTS = 6
 
-    def test_every_catalogue_combination_ends_arrived_or_landed(self):
+
+class Demos(unittest.TestCase):
+    """Cada combinação que o lançador aceita tem uma demonstração que chega ao fim. Nada é escrito.
+
+    Está dividida em partes independentes (`offline.Demos.test_part_1` a `test_part_6`), que se podem correr
+    ao mesmo tempo em terminais diferentes.
+    """
+
+    def ends(self, part):
         built = 0
-        for vehicle, world, scenario in itertools.product(app.VEHICLES, app.WORLDS, app.SCENARIOS):
+        for vehicle, world, scenario in list(itertools.product(app.VEHICLES, app.WORLDS, app.SCENARIOS))[part::PARTS]:
             try:
                 app.choice(dict(world=world, vehicle=vehicle, scenario=scenario, mode="auto"))
             except ValueError:
                 continue
-            last = app.preview.build(world, vehicle, scenario, app.SCENARIOS[scenario].get("light")).splitlines()[-2]
+            lines = app.preview.build(world, vehicle, scenario, app.SCENARIOS[scenario].get("light")).splitlines()
             with self.subTest(f"{world} {vehicle} {scenario}"):
-                self.assertIn(json.loads(last)["frame"]["phase"], ("arrived", "landed"))
+                self.assertIn(json.loads(lines[-2])["frame"]["phase"], ("arrived", "landed"))
+                self.assertLessEqual(len(lines) - 2, 18000)
             built += 1
-        print("\nDEMONSTRAÇÕES", built)
+        print(f"\nDEMONSTRAÇÕES {built}, parte {part + 1} de {PARTS}")
+
+
+for _part in range(PARTS):
+    setattr(Demos, f"test_part_{_part + 1}", lambda self, part=_part: self.ends(part))
+
+
+def steps(*combination):
+    return [json.loads(line)["frame"] for line in app.preview.build(*combination).splitlines()[1:-1]]
+
+
+class Movement(unittest.TestCase):
+    """Cinemática própria dos veículos do M31 e do M32, sem Godot."""
+
+    def test_boats_never_leave_the_water(self):
+        for combination in (("ilhas", "roaz", "circuit"), ("ilhas", "garajau", "free-drive"), ("serra", "garajau", "circuit"),
+                            ("serra", "roaz", "traverse"), ("karst", "roaz", "circuit"), ("ilhas", "garajau", "circuit")):
+            world = app.preview.World(combination[0])
+            centre = {"roaz": 0.45, "garajau": 0.10}[combination[1]]
+            with self.subTest(combination):
+                for frame in steps(*combination):
+                    w, x, y, z = (v / 1e6 for v in frame["attitude"])
+                    # A origem do modelo, na linha de água, fica `centre` abaixo do centro.
+                    east = frame["place"][0] / 1000 - centre * 2 * (x * z + w * y)
+                    north = frame["place"][1] / 1000 - centre * 2 * (y * z - w * x)
+                    if world.meta.get("sea"):
+                        self.assertLess(world.height(east, north), 0, frame["tick"])
+                    else:
+                        self.assertTrue(world.wet(east, north), frame["tick"])
+
+    def test_planted_walker_feet_hold_the_ground(self):
+        for combination in (("vulcao", "caranguejo", "summit"), ("ilhas", "caranguejo", "free-drive")):
+            world = app.preview.World(combination[0])
+            frames = steps(*combination)
+            with self.subTest(combination):
+                for before, frame in zip([frames[0], *frames], frames):
+                    for i, foot in enumerate(frame["feet"]):
+                        if frame["ground"] >> i & 1:
+                            self.assertAlmostEqual(foot[2] / 1000, world.height(foot[0] / 1000, foot[1] / 1000), delta=0.002)
+                            if before["ground"] >> i & 1:
+                                self.assertEqual(foot, before["feet"][i], frame["tick"])
+                self.assertEqual(frames[-1]["ground"], 63)
+
+    def test_the_floatplane_clears_the_relief(self):
+        world = app.preview.World("ilhas")
+        for scenario in ("free", "hop", "survey", "descent", "no-engine"):
+            with self.subTest(scenario):
+                frames = steps("ilhas", "pelicano", scenario)
+                for frame in frames:
+                    east, north, up = (v / 1000 for v in frame["place"])
+                    ground = world.height(east, north)
+                    # Sobre terra, em qualquer passo, a folga mantém-se; pousado só pode estar na água.
+                    if ground > 0:
+                        self.assertGreaterEqual(up - 1.9 - ground, 25, frame["tick"])
+                goal, site = frames[-1]["goal"], frames[-1]["site"]
+                end = [v / 1000 for v in frames[-1]["place"][:2]]
+                self.assertLess(min(math.dist(end, [v / 1000 for v in site]), math.dist(end, [v / 1000 for v in goal])), 45)
+
+    def test_velocity_matches_displacement(self):
+        for combination in (("ilhas", "roaz", "circuit"), ("serra", "garajau", "traverse"), ("colinas", "caranguejo", "circuit"),
+                            ("ilhas", "pelicano", "free"), ("ilhas", "pelicano", "no-engine"), ("serra", "libelinha", "no-engine"),
+                            ("serra", "cabra", "circuit"), ("gelo", "marmota", "free-drive"), ("serra", "cegonha", "free"),
+                            ("ilhas", "cegonha", "no-engine")):
+            frames = steps(*combination)
+            with self.subTest(combination):
+                for before, frame in zip(frames, frames[1:]):
+                    moved = [(b - a) / 0.05 for a, b in zip(before["place"], frame["place"])]
+                    self.assertLess(math.dist(moved, frame["velocity"]), 60, frame["tick"])
+                    self.assertLess(math.dist(before["place"], frame["place"]), 2500, frame["tick"])
+                    turn = sum(a * b for a, b in zip(before["attitude"], frame["attitude"])) / 1e12
+                    self.assertGreater(abs(turn), 0.999, frame["tick"])
+
+
+    def test_the_motorcycle_leans_into_the_turn(self):
+        turning, frames = 0, steps("colinas", "cabra", "circuit")
+        for i in range(30, len(frames)):
+            curve = frames[i]["curve"]
+            # Numa curva que já dura um segundo e meio, o lado de dentro desce. Positiva é à direita.
+            if frames[i]["speed"] > 4000 and all(f["curve"] * curve > 0 and abs(f["curve"]) > 25 for f in frames[i - 30:i + 1]):
+                w, x, y, z = (v / 1e6 for v in frames[i]["attitude"])
+                turning += 1
+                self.assertLess(2 * (x * z - w * y) * curve, 0, frames[i]["tick"])
+        self.assertGreater(turning, 20)
+
+    def test_the_snowcat_turns_in_place_with_opposed_tracks(self):
+        frames = steps("serra", "marmota", "free-drive")
+        opposed = [f for f in frames if f["wheel"][0] * f["wheel"][1] < 0 and abs(f["speed"]) < 500]
+        self.assertGreater(len(opposed), 20)
+        for before, frame in zip(frames, frames[1:]):
+            for side in (0, 1):
+                self.assertAlmostEqual((frame["travel"][side] - before["travel"][side]) / 0.05, before["wheel"][side], delta=400)
+
+    def test_the_bush_plane_rolls_on_dry_ground_and_stops_at_the_goal(self):
+        for world_name in ("costa", "serra", "karst", "ilhas"):
+            world = app.preview.World(world_name)
+            for scenario in ("free", "descent", "no-engine"):
+                with self.subTest(f"{world_name} {scenario}"):
+                    frames = steps(world_name, "cegonha", scenario)
+                    for frame in frames:
+                        if "ground" in frame["feet"]:
+                            east, north = (v / 1000 for v in frame["place"][:2])
+                            self.assertFalse(world.wet(east, north), frame["tick"])
+                    end = [v / 1000 for v in frames[-1]["place"][:2]]
+                    self.assertLess(math.dist(end, [v / 1000 for v in frames[-1]["site"]]), 2)
+                    self.assertEqual(frames[-1]["feet"], ["ground", "ground", "ground", "stowed"])
 
 
 class Offline(unittest.TestCase):
@@ -92,7 +204,7 @@ class Offline(unittest.TestCase):
                  ("gelo", "modulo", "descent"), ("costa", "ingenuity", "hop"), ("tita", "saltador", "hop")]
         paths = [app.preview.write(*c) for c in cases]
         # Uma gravação de cada fase anterior continua a abrir.
-        for shelf in ("m25/", "m26/", "m27/", "m28/"):
+        for shelf in ("m25/", "m26/", "m27/", "m28/", "m29/", "m31/"):
             paths += sorted(app.SHELVES[shelf].glob("*.jsonl"))[-1:]
         # O M28 só deixou demonstrações fora da prateleira; abrem-se todas por cópia, sem lhes tocar.
         for old in sorted(app.SHELVES["m28/"].parent.glob("demo-*.jsonl")):
@@ -110,7 +222,11 @@ class Offline(unittest.TestCase):
         cases = [("sal", "modulo", "free"), ("lua", "lrv", "free-drive"), ("costa", "garca", "free"), ("costa", "dirigivel", "free"),
                  ("tita", "quad", "survey"), ("noctis", "mula", "free-drive"),
                  ("serra", "gannet", "free"), ("costa", "lontra", "free-drive"),
-                 ("karst", "lontra", "free-drive"), ("karst", "mula", "free-drive")]
+                 ("karst", "lontra", "free-drive"), ("karst", "mula", "free-drive"),
+                 ("serra", "roaz", "free-drive"), ("ilhas", "garajau", "circuit"), ("tita", "caranguejo", "free-drive"),
+                 ("serra", "libelinha", "no-engine"), ("ilhas", "pelicano", "free"), ("ilhas", "pelicano", "no-engine"),
+                 ("serra", "cabra", "circuit"), ("gelo", "marmota", "free-drive"), ("serra", "cegonha", "free"),
+                 ("ilhas", "cegonha", "no-engine")]
         self.opens([app.preview.write(*c) for c in cases])
 
     def opens(self, paths):
@@ -186,6 +302,22 @@ class Offline(unittest.TestCase):
                 self.assertGreater(math.dist(goals[0], goals[1]), 5000, goals)
                 self.assertGreater(math.dist(goals[1], goals[2]), 5000, goals)
                 self.assertLess(math.dist(goals[0], goals[2]), 5, goals)
+
+    def test_a_late_decision_keeps_the_queue(self):
+        """O mesmo guião com a decisão a chegar depois: aceitações e uma recusa com paragens em fila."""
+        chosen = dict(world="sal", vehicle="modulo", scenario="free", mode="auto")
+        code, log = run("fixture", None, "missao", "lento", chosen=chosen)
+        self.assertEqual(code, 0, log)
+        self.assertNotIn("ERROR", log)
+        said = dict(line[7:].split(" | ", 1) for line in log.splitlines() if line.startswith("MISSAO "))
+        self.assertRegex(said["plano"], "^Planning the route")
+        self.assertIn("fila 2", said["fila"])
+        self.assertRegex(said["paragem2"], "^Landed .*fila 1")
+        self.assertRegex(said["recusa"], r"^Refused: too steep there \| Keeping the previous destination \| fila 1")
+        self.assertRegex(said["pousado"], "^Landed .*fila 0")
+        self.assertRegex(said["regresso"], "^Taking off")
+        rows = [json.loads(line) for line in (app.ROOT / "work/fixture-modulo.jsonl").read_text("utf8").splitlines()][1:-1]
+        self.assertTrue(any(row["frame"].get("planning") and row["frame"]["verdict"] == "none" for row in rows), "nenhuma decisão tardia")
 
     def test_clicks_become_a_mission(self):
         """Cliques e teclas reais contra respostas fixas que avaliam o destino como o motor."""

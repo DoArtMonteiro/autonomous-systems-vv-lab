@@ -29,6 +29,20 @@ pub struct Terrain {
     pub stones: Vec<Stone>,
     /// Água em cápsulas `[ax, ay, bx, by, raio]`, em milímetros.
     pub water: Vec<[i64; 5]>,
+    /// Distância com sinal à linha de costa em cada amostra, em milímetros, negativa no mar.
+    /// Vazio nos mundos sem mar aberto, exceto para quem navega.
+    sea: Vec<i32>,
+    /// Mar aberto à cota zero, por oposição a rios e lagos em cápsulas.
+    open: bool,
+    /// Quem navega: a terra passa a ser a barreira e a superfície é plana.
+    pub afloat: bool,
+    /// Exigência dos declives para este veículo, em partes por milhão da de um veículo de rodas.
+    pub effort: i64,
+    /// Partida na água `[x, y, rumo]` e pontos de passagem no mar, em milímetros.
+    #[allow(dead_code)]
+    pub moor: Option<[i64; 3]>,
+    #[allow(dead_code)]
+    pub sea_gates: Vec<[i32; 2]>,
     pub gravity: i64,
     /// Fração das acelerações nominais. Com pouca gravidade as rodas não as suportam.
     pub pace: i64,
@@ -45,6 +59,8 @@ const POINTS: &str = include_str!("../../../desktop/cinematic/terrain/m28/points
 #[serde(default)]
 struct Extra {
     water: Vec<[i64; 5]>,
+    moor: Option<[i64; 3]>,
+    sea_gates: Vec<[i32; 2]>,
 }
 
 /// Cabeçalho JSON dos mundos do M28. Os campos da cena são ignorados pelo motor.
@@ -65,6 +81,20 @@ struct Header {
     name: String,
     #[serde(default)]
     water: Vec<[i64; 5]>,
+    /// Há mar onde a altura desce abaixo de zero.
+    #[serde(default)]
+    sea: bool,
+}
+
+/// Distância de um ponto à margem de uma cápsula de água, em milímetros. Negativa no interior.
+fn bank([ax, ay, bx, by, radius]: &[i64; 5], x: i64, y: i64) -> i64 {
+    let (dx, dy) = (bx - ax, by - ay);
+    let long = (dx * dx + dy * dy).max(1);
+    let along = ((x - ax) * dx + (y - ay) * dy).clamp(0, long);
+    // A divisão fica para o fim: o troço tem no máximo alguns quilómetros.
+    let part = along * 1_000_000 / long;
+    let (cx, cy) = (ax + dx * part / 1_000_000, ay + dy * part / 1_000_000);
+    hypot(x - cx, y - cy) - radius
 }
 
 fn u16_at(data: &[u8], offset: usize) -> u16 {
@@ -114,22 +144,29 @@ impl Terrain {
             goal: [56_000, 52_000],
             name: String::new(),
             water: Vec::new(),
+            sea: false,
         };
-        Self::assemble(data, 14, &header)
+        Self::assemble(data, 14, &header, Extra::default())
     }
 
     fn world(data: &'static [u8]) -> Result<Self, &'static str> {
         let text = header(data).ok_or(INVALID)?;
         let mut header: Header = serde_json::from_slice(text).map_err(|_| INVALID)?;
+        let mut all: std::collections::BTreeMap<String, Extra> =
+            serde_json::from_str(POINTS).map_err(|_| INVALID)?;
+        let mut extra = all.remove(&header.name).unwrap_or_default();
         if header.water.is_empty() {
-            let mut all: std::collections::BTreeMap<String, Extra> =
-                serde_json::from_str(POINTS).map_err(|_| INVALID)?;
-            header.water = all.remove(&header.name).unwrap_or_default().water;
+            header.water = std::mem::take(&mut extra.water);
         }
-        Self::assemble(data, 8 + text.len(), &header)
+        Self::assemble(data, 8 + text.len(), &header, extra)
     }
 
-    fn assemble(data: &'static [u8], first: usize, header: &Header) -> Result<Self, &'static str> {
+    fn assemble(
+        data: &'static [u8],
+        first: usize,
+        header: &Header,
+        extra: Extra,
+    ) -> Result<Self, &'static str> {
         let size = header.size;
         if !(3..=4097).contains(&size) || size.is_multiple_of(2) || header.step_mm <= 0 {
             return Err(INVALID);
@@ -151,7 +188,7 @@ impl Terrain {
             .collect();
         let gravity = header.gravity_mm_s2 * 1000;
         let [x, y, yaw] = header.start;
-        Ok(Self {
+        let mut terrain = Self {
             data,
             first,
             size,
@@ -159,6 +196,12 @@ impl Terrain {
             unit: header.unit_um,
             stones,
             water: header.water.clone(),
+            sea: Vec::new(),
+            open: header.sea,
+            afloat: false,
+            effort: PPM,
+            moor: extra.moor,
+            sea_gates: extra.sea_gates,
             gravity,
             pace: (gravity * PPM / REFERENCE_GRAVITY).min(PPM),
             limit: header.limit_mm * 1000,
@@ -168,7 +211,127 @@ impl Terrain {
             },
             start: (x * 1000, y * 1000, yaw * 1000),
             goal: header.goal,
-        })
+        };
+        if header.sea {
+            terrain.survey(0);
+        }
+        Ok(terrain)
+    }
+
+    /// Mede a distância de cada amostra à linha onde o fundo passa a `draught` micrómetros
+    /// abaixo do mar. Duas passagens inteiras de chanfro, com erro inferior a 8 %.
+    fn survey(&mut self, draught: i64) {
+        const FAR: i32 = i32::MAX / 4;
+        let size = self.size;
+        let (straight, across) = (
+            (self.step / 1000) as i32,
+            (self.step / 1000 * 1414 / 1000) as i32,
+        );
+        let wet: Vec<bool> = (0..size * size)
+            .map(|i| self.sample(i % size, i / size) < -draught)
+            .collect();
+        // Distância ao meio da aresta mais próxima do outro lado da linha.
+        let measure = |inside: bool| {
+            let mut away: Vec<i32> = wet
+                .iter()
+                .map(|w| if *w == inside { FAR } else { 0 })
+                .collect();
+            let relax = |away: &mut Vec<i32>, i: usize, j: usize, way: isize| {
+                let index = j * size + i;
+                let mut best = away[index];
+                for (di, dj, cost) in [
+                    (-1, 0, straight),
+                    (-1, -1, across),
+                    (0, -1, straight),
+                    (1, -1, across),
+                ] {
+                    let (x, y) = (i as isize + di * way, j as isize + dj * way);
+                    if (0..size as isize).contains(&x) && (0..size as isize).contains(&y) {
+                        best = best.min(away[y as usize * size + x as usize] + cost);
+                    }
+                }
+                away[index] = best;
+            };
+            for j in 0..size {
+                for i in 0..size {
+                    relax(&mut away, i, j, 1);
+                }
+            }
+            for j in (0..size).rev() {
+                for i in (0..size).rev() {
+                    relax(&mut away, i, j, -1);
+                }
+            }
+            away
+        };
+        let (land, water) = (measure(false), measure(true));
+        self.sea = (0..size * size)
+            .map(|i| {
+                let half = straight / 2;
+                if wet[i] {
+                    half - water[i]
+                } else {
+                    land[i] - half
+                }
+            })
+            .collect();
+    }
+
+    /// Trata o relevo abaixo de zero como mar, num mundo cujo cabeçalho não o diz (a costa).
+    #[allow(dead_code)]
+    pub fn flooded(mut self) -> Self {
+        self.open = true;
+        self.survey(0);
+        self
+    }
+
+    /// O mesmo mundo visto por um barco com `draught` micrómetros de calado.
+    #[allow(dead_code)]
+    pub fn navigable(mut self, draught: i64) -> Self {
+        if self.open {
+            self.survey(draught);
+        } else {
+            self.sea = self.banks();
+        }
+        self.afloat = true;
+        self
+    }
+
+    /// Distância às margens de rios e lagos, medida só junto a eles. Percorrer todas as cápsulas
+    /// em cada consulta atrasava o planeamento da rota mais de um segundo.
+    fn banks(&self) -> Vec<i32> {
+        const NEAR: i64 = 40_000;
+        let half = (self.size as i64 - 1) / 2;
+        let step = self.step / 1000;
+        let mut away = vec![1_000_000; self.size * self.size];
+        for part in &self.water {
+            let [ax, ay, bx, by, radius] = *part;
+            let span = |a: i64, b: i64| {
+                let low = (a.min(b) - radius - NEAR) / step - 1 + half;
+                let high = (a.max(b) + radius + NEAR) / step + 1 + half;
+                low.max(0)..=high.min(2 * half)
+            };
+            for j in span(ay, by) {
+                for i in span(ax, bx) {
+                    let gap = bank(part, (i - half) * step, (j - half) * step) as i32;
+                    let index = j as usize * self.size + i as usize;
+                    away[index] = away[index].min(gap);
+                }
+            }
+        }
+        away
+    }
+
+    /// Há mar aberto ou outra água neste mundo.
+    #[allow(dead_code)]
+    pub fn open_sea(&self) -> bool {
+        self.open
+    }
+
+    /// Fundo sem a água por cima, em micrómetros.
+    #[allow(dead_code)]
+    pub fn bed(&self, x: i64, y: i64) -> i64 {
+        self.relief(x, y)
     }
 
     fn cell(&self, value: i64) -> (usize, i64) {
@@ -182,8 +345,14 @@ impl Terrain {
             * self.unit
     }
 
-    /// Altura em micrómetros. A diagonal de cada célula coincide com a malha do Godot.
+    /// Altura da superfície em micrómetros: o solo ou, com mar aberto, a água a zero.
     pub fn height(&self, x: i64, y: i64) -> i64 {
+        let relief = self.relief(x, y);
+        if !self.open { relief } else { relief.max(0) }
+    }
+
+    /// Altura do relevo. A diagonal de cada célula coincide com a malha do Godot.
+    fn relief(&self, x: i64, y: i64) -> i64 {
         let ((i, fx), (j, fy)) = (self.cell(x), self.cell(y));
         let b = self.sample(i + 1, j);
         let c = self.sample(i, j + 1);
@@ -207,29 +376,36 @@ impl Terrain {
 
     /// Distância à margem mais próxima. Negativa dentro de água.
     pub fn shore(&self, x: i64, y: i64) -> i64 {
+        if !self.sea.is_empty() {
+            let ((i, fx), (j, fy)) = (self.cell(x), self.cell(y));
+            let at = |i: usize, j: usize| i64::from(self.sea[j * self.size + i]) * 1000;
+            let mix = |a: i64, b: i64, f: i64| a + (b - a) / 1000 * f / (self.step / 1000);
+            return mix(
+                mix(at(i, j), at(i + 1, j), fx),
+                mix(at(i, j + 1), at(i + 1, j + 1), fx),
+                fy,
+            );
+        }
         let (x, y) = (x / 1000, y / 1000);
         self.water
             .iter()
-            .map(|[ax, ay, bx, by, radius]| {
-                let (dx, dy) = (bx - ax, by - ay);
-                let long = (dx * dx + dy * dy).max(1);
-                let along = ((x - ax) * dx + (y - ay) * dy).clamp(0, long);
-                // A divisão fica para o fim: o troço tem no máximo alguns quilómetros.
-                let part = along * 1_000_000 / long;
-                let (cx, cy) = (ax + dx * part / 1_000_000, ay + dy * part / 1_000_000);
-                (hypot(x - cx, y - cy) - radius) * 1000
-            })
+            .map(|part| bank(part, x, y) * 1000)
             .min()
             .unwrap_or(i64::MAX)
     }
 
-    /// Folga até à pedra ou à água mais próxima. Negativa no interior.
+    /// Folga até à pedra ou à água mais próxima, ou até à terra para quem navega. Negativa no
+    /// interior.
     pub fn clearance(&self, x: i64, y: i64) -> i64 {
         self.stones
             .iter()
             .map(|stone| hypot(x - stone.x, y - stone.y) - stone.radius)
             .min()
             .unwrap_or(i64::MAX)
-            .min(self.shore(x, y))
+            .min(if self.afloat {
+                self.shore(x, y).saturating_neg()
+            } else {
+                self.shore(x, y)
+            })
     }
 }

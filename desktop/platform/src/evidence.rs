@@ -2,6 +2,8 @@
 //! normalised request, a fresh replay report, a SHA-256 manifest and a README with the commands that
 //! reproduce the run. Members are sorted and carry a fixed date, so the same run and the same replay
 //! produce the same bytes. Library metadata (meta.json: notes, creation time) is not included.
+//! A build that may not run makes no fresh replay: the report, the manifest, the README and the
+//! file name all say [`NOT_RECOMPUTED`].
 
 use std::io::{Cursor, Write};
 use std::path::Path;
@@ -12,7 +14,7 @@ use zip::{CompressionMethod, DateTime, ZipWriter};
 
 use crate::canonical::{pretty_bytes, sha256_hex};
 use crate::contract::{
-    FileHash, META_FILE, REPLAY_VERIFIED_EARLIER_BUILD, ReplayReport, RunRecord,
+    FileHash, META_FILE, NOT_RECOMPUTED, REPLAY_VERIFIED_EARLIER_BUILD, ReplayReport, RunRecord,
 };
 use crate::host_sdk::read_bounded;
 
@@ -25,12 +27,14 @@ pub const EVIDENCE_CLASS: &str = "development_demonstration";
 const MAX_PACKAGE_BYTES: u64 = 96 * 1024 * 1024;
 
 /// File name of an evidence package: `<run id>-evidence.zip`, with `-REJECTED` when the replay
-/// rejected the run and `-EARLIER-BUILD` when it was verified only against its own record. The
-/// default export and the save dialog both use it.
+/// rejected the run, `-EARLIER-BUILD` when it was verified only against its own record and
+/// `-NOT-RECOMPUTED` when nothing was recomputed. The default export and the save dialog both use
+/// it.
 pub fn file_name(run_id: &str, replay_status: &str) -> String {
     let suffix = match replay_status {
         "rejected" => "-REJECTED",
         REPLAY_VERIFIED_EARLIER_BUILD => "-EARLIER-BUILD",
+        NOT_RECOMPUTED => "-NOT-RECOMPUTED",
         _ => "",
     };
     format!("{run_id}-evidence{suffix}.zip")
@@ -110,12 +114,59 @@ mod name_tests {
     }
 
     #[test]
+    fn a_package_that_was_not_recomputed_says_so_in_every_text_and_claims_no_verdict() {
+        let dir = std::env::temp_dir().join(format!("vv-evidence-stored-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("record.json"), b"{}").unwrap();
+        let report = ReplayReport {
+            schema: crate::contract::REPLAY_SCHEMA.into(),
+            status: NOT_RECOMPUTED.into(),
+            checks: Vec::new(),
+        };
+        let bytes = package(&dir, "abc", &record("safe", None, &[]), &report, "test").unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut text = |name: &str| {
+            let mut out = String::new();
+            std::io::Read::read_to_string(
+                &mut zip.by_name(&format!("abc/{name}")).unwrap(),
+                &mut out,
+            )
+            .unwrap();
+            out
+        };
+        let manifest: serde_json::Value = serde_json::from_str(&text("MANIFEST.json")).unwrap();
+        assert_eq!(manifest["replay_status"], NOT_RECOMPUTED);
+        let replay: serde_json::Value = serde_json::from_str(&text("replay.json")).unwrap();
+        assert_eq!(replay["status"], NOT_RECOMPUTED);
+        let readme = text("README.md");
+        for said in [
+            "# Evidence package abc (not-recomputed)",
+            "Stored outcome, not recomputed: X (success)",
+            "Status: not-recomputed. The results were not recomputed and this is not a verification.",
+            "what the stored files say now",
+            "compare only part of it: the domain id, the request",
+            "a file changed together with its recorded hash",
+        ] {
+            assert!(readme.contains(said), "{said}\n{readme}");
+        }
+        for never in ["verified", "rejected", "Fresh replay", "byte for byte"] {
+            assert!(!readme.contains(never), "{never}\n{readme}");
+        }
+    }
+
+    #[test]
     fn the_name_carries_the_replay_status() {
         assert_eq!(file_name("abc", "verified"), "abc-evidence.zip");
         assert_eq!(file_name("abc", "rejected"), "abc-evidence-REJECTED.zip");
         assert_eq!(
             file_name("abc", REPLAY_VERIFIED_EARLIER_BUILD),
             "abc-evidence-EARLIER-BUILD.zip"
+        );
+        assert_eq!(
+            file_name("abc", NOT_RECOMPUTED),
+            "abc-evidence-NOT-RECOMPUTED.zip"
         );
     }
 }
@@ -209,8 +260,24 @@ fn request_line(record: &RunRecord) -> String {
 }
 
 fn readme(run_id: &str, record: &RunRecord, replay: &ReplayReport) -> String {
+    let stored_only = replay.status == NOT_RECOMPUTED;
+    let (title, outcome, made) = if stored_only {
+        (
+            " (not-recomputed)",
+            "Stored outcome, not recomputed",
+            format!(
+                "Status: {NOT_RECOMPUTED}. The results were not recomputed and this is not a verification. The outcome, the safety rules and every value in this package are what the stored files say now; nothing shows that they are what the run produced"
+            ),
+        )
+    } else {
+        (
+            "",
+            "Outcome",
+            format!("Fresh replay when this package was made: {}", replay.status),
+        )
+    };
     let mut text = format!(
-        "# Evidence package {run_id}\n\nEvidence class: development demonstration. Not a scientifically accepted outcome: this application refuses the protected evaluation and reserve seeds.\n\nDomain: {} {} (contract {})\n\nRequest: {}.\n\nOutcome: {} ({}). Safety rules: {}.\n\nFresh replay when this package was made: {}.\n\nModel validity: {}\n\n## Reproduce\n\nFrom a checkout of the repository at the commit that produced the simulator (source SHA-256 {}):\n\n",
+        "# Evidence package {run_id}{title}\n\nEvidence class: development demonstration. Not a scientifically accepted outcome: this application refuses the protected evaluation and reserve seeds.\n\nDomain: {} {} (contract {})\n\nRequest: {}.\n\n{outcome}: {} ({}). Safety rules: {}.\n\n{made}.\n\nModel validity: {}\n\n## Reproduce\n\nFrom a checkout of the repository at the commit that produced the simulator (source SHA-256 {}):\n\n",
         record.domain.id,
         record.domain.version,
         record.domain.contract,
@@ -218,7 +285,6 @@ fn readme(run_id: &str, record: &RunRecord, replay: &ReplayReport) -> String {
         record.outcome.label,
         record.outcome.status,
         safety_phrase(record),
-        replay.status,
         record.model_validity,
         record.provenance.source_sha256,
     );
@@ -227,7 +293,9 @@ fn readme(run_id: &str, record: &RunRecord, replay: &ReplayReport) -> String {
         text.push_str(line);
         text.push('\n');
     }
-    if replay.status == REPLAY_VERIFIED_EARLIER_BUILD {
+    if stored_only {
+        text.push_str("\nNothing was run again to make this package, and this build cannot run these commands. Only these checks were made, on the stored files (replay.json lists them): request.json equals the request in record.json; both name the same domain; the seed is inside the domain's range and outside its protected ranges; the library summary equals the record; the run id is the identity of the request and the host build the library names; and the files listed in record.json have the recorded hashes, with none added. No hash of record.json itself is recorded, and these checks compare only part of it: the domain id, the request, the recorded file hashes and the fields of the library summary (outcome, safety status and class, and which requirements failed). A change to anything else in it is not detected. Edits made consistently in several files are not detected either, such as an outcome changed in both record.json and the library summary, or a file changed together with its recorded hash.\n");
+    } else if replay.status == REPLAY_VERIFIED_EARLIER_BUILD {
         text.push_str("\nThis run was recorded by an earlier build of the domain host, so it was not compared byte for byte. It was recomputed with the current defaults and agrees with the stored record on the outcome, the safety status, the status and instant of each requirement (in both directions), the stored timebases, channels, events and metrics, and the verdict flags of the native verification.json. Texts, the scene, anything only the current build writes and the native simulator replay were not compared. replay.json lists each check and what was not compared.\n");
     } else {
         text.push_str("\nThe desktop application replays a stored run by recomputing it from request.json and comparing every file byte for byte; replay.json lists each check.\n");

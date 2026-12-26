@@ -84,6 +84,16 @@ const LOOKS := {
 		"crust": ["56682c", "85943f"], "sand": ["80704e", "a8986c"], "strata": ["6a6c66", "92938a", "b4b2a4"],
 		"patch": ["b9c83c", 1.0], "bedding": 0.3, "ripples": 0.0, "dust": "8a805a", "track": 0.9, "moss": "2c451c",
 		"alpine": 1.0, "broadleaf": true},
+	# Arquipélago atlântico temperado. `sea` liga o mar em volta, a aldeia e a vegetação das ilhas.
+	"ilhas": {
+		"cliffs": true, "note": "A volcanic island, a sheltered bay, a village, a lighthouse and open sea all around.",
+		"light": [-41.0, 34.0, "fff2dc", 2.3], "low": [-11.0, 68.0, "ffb47a", 2.45], "night": [-36.0, -28.0, "c4d6ff", 0.46],
+		"sky": ["2f6cb4", "b9d3e6", "fff1d8"], "dusk": ["34467a", "eea878", "ffca90"], "dark": ["040916", "13223a", "2c3d5c"], "veil": 0.40,
+		"cumulus": 0.7,
+		"ambient": ["a9c0dc", 0.66], "ambient_low": ["9a98bc", 0.60], "ambient_night": ["36507c", 0.60], "fog": [0.00022, 0.00032, 0.00026],
+		"crust": ["4c6a2c", "7f9440"], "sand": ["8d7a5c", "c2ac84"], "strata": ["2f2d2c", "514a44", "756a5e"],
+		"patch": ["2e4420", 0.62], "bedding": 0.18, "ripples": 0.25, "dust": "a09070", "track": 0.9, "moss": "2b451a",
+		"coast": 1.0, "alpine": 1.0, "broadleaf": true, "sea": true},
 	"noctis": {
 		"cliffs": true, "note": "A maze of canyon floors between layered mesas, with dune fields and dust in the air.",
 		"light": [-33.0, -112.0, "ffead0", 2.25], "low": [-13.0, -128.0, "ffae78", 2.4], "night": [-34.0, -20.0, "b7c2e8", 0.42],

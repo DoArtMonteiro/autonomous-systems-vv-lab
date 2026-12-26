@@ -45,6 +45,7 @@ impl Flight {
             Craft::Dirigivel => 8.0,
             // Os rotores chegam a 7 m do eixo.
             Craft::Garca => 7.5,
+            Craft::Libelinha => 6.5,
             _ => self.build.foot + 1.0,
         }
     }
@@ -265,10 +266,15 @@ impl Flight {
     }
 
     /// O solo seguro mais perto do ponto onde o veículo consegue parar.
-    fn below(&self) -> (V, f64) {
+    pub(super) fn below(&self) -> (V, f64) {
+        self.beneath(0.2)
+    }
+
+    /// O mesmo, a travar com metade de `brake` vezes a gravidade.
+    pub(super) fn beneath(&self, brake: f64) -> (V, f64) {
         let drift = self.velocity.flat();
         let edge = self.terrain.limit as f64 / 1e6 - self.build.foot - 4.0;
-        let stop = self.place.flat() + drift * (drift.length() / (0.2 * self.gravity));
+        let stop = self.place.flat() + drift * (drift.length() / (brake * self.gravity));
         let stop = V(stop.0.clamp(-edge, edge), stop.1.clamp(-edge, edge), 0.0);
         let land = |at: V| suitable(&self.terrain, &self.build, self.craft, at, false);
         let (site, slope, holds) = land(stop);
@@ -355,7 +361,7 @@ impl Flight {
                 } else {
                     Phase::Pilot
                 };
-                if lift <= 0.0 {
+                if lift <= 0.0 || self.unpowered() {
                     self.demand = 0.0;
                     self.wanted = V::default();
                     return up;
@@ -367,9 +373,12 @@ impl Flight {
                 return aim;
             }
             let height = self.clearance().max(0.0);
+            if let Some(aim) = self.autorotate(Some(stick * 20.0)) {
+                return aim;
+            }
             // O Garça e o dirigível levam a proa para onde o comando os manda e, já lançados,
             // no sentido da deslocação, para a asa nunca voar de lado.
-            if matches!(self.craft, Craft::Garca | Craft::Dirigivel) && command.turn == 0 {
+            if self.craft.leads() && command.turn == 0 {
                 let drift = self.velocity.flat();
                 self.face(if drift.length() > 8.0 {
                     drift
@@ -380,6 +389,7 @@ impl Flight {
             let (pace, rate) = match self.craft {
                 Craft::Garca => (self.cruise_speed(self.mass()), 9.0),
                 Craft::Dirigivel => (10.0, 2.5),
+                Craft::Libelinha => (28.0, 7.0),
                 _ => (12.0, 9.0),
             };
             let climb = (lift * rate).max(-(0.9 + 0.32 * height));
@@ -467,7 +477,7 @@ impl Flight {
     }
 
     /// Roda a proa para `course`. Sem rumo definido, mantém a proa.
-    fn face(&mut self, course: V) {
+    pub(super) fn face(&mut self, course: V) {
         if course.flat().length() < 1.0 {
             self.yaw = 0.0;
             return;
@@ -491,6 +501,7 @@ impl Flight {
             }
             // Parte quando há destino e o depósito chega, e nunca repete o mesmo pouso.
             let leave = self.pending
+                && !self.unpowered()
                 && self.away(self.site) > self.reach()
                 && (self.settled() || self.tick < 20)
                 && self.fraction() >= (self.need(self.site, self.mass()) + RESERVE).min(0.99);
@@ -504,6 +515,14 @@ impl Flight {
             self.calm = 0;
             self.phase = Phase::Ascent;
             self.plan_dive();
+        }
+        if self.unpowered() {
+            if let Some(aim) = self.touchdown() {
+                return aim;
+            }
+            if let Some(aim) = self.autorotate(None) {
+                return aim;
+            }
         }
         // Sem combustível para continuar, pousa já e segue depois de reabastecer.
         // A cair de barriga o motor está desligado: acaba a queda, que não gasta, e só depois desvia.
@@ -606,7 +625,7 @@ impl Flight {
         }
         let most = if height < 15.0 && distance < 60.0 {
             0.10
-        } else if self.craft == Craft::Quad {
+        } else if matches!(self.craft, Craft::Quad | Craft::Libelinha) {
             0.45
         } else {
             0.25

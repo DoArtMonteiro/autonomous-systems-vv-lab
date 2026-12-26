@@ -19,6 +19,19 @@ export function kindOf(catalogue, vehicle) {
   return first ? first.kind : 'drive';
 }
 
+/** Which of a control mode's texts to show: boats and motorcycles have their own, the rest follow the scenarios. */
+export function mannerOf(catalogue, vehicle) {
+  return { boat: 'sail', bike: 'ride' }[vehicle && vehicle.body] || kindOf(catalogue, vehicle);
+}
+
+export function modeText(catalogue, vehicle, mode) {
+  return mode ? mode[mannerOf(catalogue, vehicle)] || mode[kindOf(catalogue, vehicle)] || '' : '';
+}
+
+const YOU = { sail: 'You take the helm.', ride: 'You ride it.', fly: 'You fly it.', drive: 'You drive it.' };
+
+export const youText = (catalogue, vehicle) => YOU[mannerOf(catalogue, vehicle)];
+
 export function grouped(catalogue) {
   const known = new Set(catalogue.categories.map((c) => c.id));
   const groups = catalogue.categories.map((c) => ({ ...c, vehicles: catalogue.vehicles.filter((v) => v.category === c.id) }));

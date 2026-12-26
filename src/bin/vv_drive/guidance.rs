@@ -97,6 +97,9 @@ pub fn climbable(terrain: &Terrain, x: i64, y: i64) -> i64 {
 
 /// Exigência do terreno num ponto e num rumo. A partir de 1 000 000 é intransponível.
 pub fn demand(terrain: &Terrain, (x, y): (i64, i64), (s, c): (i64, i64)) -> i64 {
+    if terrain.afloat {
+        return 0;
+    }
     let at = |along: i64, right: i64| {
         terrain.height(
             x + (along * s + right * c) / PPM,
@@ -106,7 +109,8 @@ pub fn demand(terrain: &Terrain, (x, y): (i64, i64), (s, c): (i64, i64)) -> i64 
     let grade = (at(1_100_000, 0) - at(-1_100_000, 0)) * PPM / 2_200_000;
     let cross = (at(0, 1_100_000) - at(0, -1_100_000)).abs() * PPM / 2_200_000;
     let climb = climbable(terrain, x, y);
-    (grade.max(-grade * 2 / 3) * PPM / climb).max(cross * PPM / 420_000)
+    let hazard = (grade.max(-grade * 2 / 3) * PPM / climb).max(cross * PPM / 420_000);
+    hazard * terrain.effort / PPM
 }
 
 fn inspect(terrain: &Terrain, vehicle: &Vehicle, heading: i64, reach: i64) -> Path {
