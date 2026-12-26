@@ -44,7 +44,7 @@ sys.path[:0] = [str(Path(__file__).resolve().parent), str(REPO / "desktop/studio
 import godot_launch  # noqa: E402
 import package_module as cinematic  # noqa: E402
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 MANIFEST = "vv-horizon-module.json"
 SCHEMA = "vv-horizon-module.v1"
 INTERFACE = "vv-horizon-launch.v1"
