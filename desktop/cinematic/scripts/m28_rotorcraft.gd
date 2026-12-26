@@ -31,6 +31,11 @@ func _animate(_state: Dictionary, _clock: float) -> void:
 	pass
 
 
+## Rotação dos rotores: 1 a girar, 0 parados. O helicóptero dá valores intermédios.
+func _whirl(state: Dictionary) -> float:
+	return 1.0 if state.throttle > 0.02 else 0.0
+
+
 ## Parte do sopro dos rotores que chega ao solo.
 func _wash(_state: Dictionary) -> float:
 	return 1.0
@@ -41,6 +46,7 @@ func build(name_: String, ground, look: Dictionary) -> bool:
 	fixed = true
 	terrain = ground
 	spec = _frames()[name_].duplicate()
+	electric = not spec.has("fuelled")
 	# Impulso máximo em relação ao peso, com a densidade do ar e a gravidade do mundo, como em flight.rs.
 	if spec.has("lift"):
 		var lift: Array = spec.lift
@@ -110,12 +116,13 @@ func pose(state: Dictionary, clock: float, running: bool) -> void:
 	if _gimbal:
 		# A câmara mantém-se nivelada enquanto o corpo se inclina para avançar.
 		_gimbal.rotation.x = clampf(-asin(clampf((basis * Vector3.FORWARD).y, -1.0, 1.0)), -0.6, 0.6)
-	var turning: bool = state.throttle > 0.02
+	var turning := _whirl(state)
 	for i in _rotors.size():
-		_rotors[i].rotation.y = fposmod(clock * SPIN * spec.pairs[i] + i * 0.7, TAU) if turning else i * 0.7
-		_discs[i].visible = turning
+		_rotors[i].rotation.y = fposmod(clock * SPIN * spec.pairs[i] + i * 0.7, TAU) if turning > 0.05 else i * 0.7
+		_discs[i].visible = turning > 0.05
+		_discs[i].transparency = 1.0 - turning
 	var base: Vector3 = position - up * spec.centre
-	var clear: float = maxf(0.05, base.y - terrain.height(base.x, base.z))
+	var clear: float = maxf(0.05, base.y - terrain.surface(base.x, base.z))
 	_sweep(base - Vector3.UP * clear, 0.55 * _wash(state) * state.throttle * clampf(1.1 - clear / (spec.reach * 1.5), 0.0, 1.0), running)
 
 

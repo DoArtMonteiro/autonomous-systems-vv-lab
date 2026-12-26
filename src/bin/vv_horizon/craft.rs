@@ -15,6 +15,8 @@ pub enum Craft {
     Garca,
     Dirigivel,
     Gannet,
+    /// Helicóptero ligeiro fictício de cinco lugares. Ver `heli.rs`.
+    Libelinha,
 }
 
 /// Dimensões em metros a partir do plano da tubeira, massas em quilogramas.
@@ -234,6 +236,27 @@ impl Craft {
                 rate: 8.0,
                 rotor: None,
             },
+            // `foot` põe os quatro apoios sobre os patins, a 1,1 m do eixo.
+            Craft::Libelinha => Build {
+                dry: 1_500.0,
+                fuel: 0.001,
+                height: 2.6,
+                radius: 0.75,
+                centre: 1.10,
+                foot: 1.56,
+                drop: 0.30,
+                belly: 0.15,
+                fixed: true,
+                thrust: 2.1,
+                gyration: (2.6, 2.9),
+                stroke: 0.20,
+                rate: 13.0,
+                rotor: Some(Rotor {
+                    air: 1.2,
+                    gravity: 9.81,
+                    endurance: 900.0,
+                }),
+            },
             // A massa é a do ar deslocado dividida pela impulsão e fixa-se em cada mundo.
             Craft::Dirigivel => Build {
                 dry: 767.0,
@@ -279,6 +302,8 @@ impl Craft {
                     (Craft::Garca, true) => {
                         "There is no air here, so wings and rotors produce no lift."
                     }
+                    (Craft::Libelinha, true) => "There is no air here, so rotors produce no lift.",
+                    (Craft::Libelinha, false) => "The Martian air is too thin for these rotors.",
                     (Craft::Garca, false) => {
                         "The Martian air is too thin for its wings and rotors."
                     }
@@ -293,13 +318,26 @@ impl Craft {
     pub fn low(self) -> bool {
         matches!(
             self,
-            Craft::Ingenuity | Craft::Octo | Craft::Quad | Craft::Garca | Craft::Dirigivel
+            Craft::Ingenuity
+                | Craft::Octo
+                | Craft::Quad
+                | Craft::Garca
+                | Craft::Dirigivel
+                | Craft::Libelinha
         )
     }
 
     /// Orienta a proa (+y do corpo) no sentido da deslocação em voo autónomo.
     pub fn steers(self) -> bool {
-        matches!(self, Craft::Quad | Craft::Garca | Craft::Dirigivel)
+        matches!(
+            self,
+            Craft::Quad | Craft::Garca | Craft::Dirigivel | Craft::Libelinha
+        )
+    }
+
+    /// Na ajuda, leva a proa para onde o comando o manda.
+    pub fn leads(self) -> bool {
+        matches!(self, Craft::Garca | Craft::Dirigivel | Craft::Libelinha)
     }
 
     /// Velocidade de cruzeiro pretendida em trajetos longos, em m/s.
@@ -311,6 +349,7 @@ impl Craft {
             Craft::Quad => 20.0,
             Craft::Garca => 36.0,
             Craft::Dirigivel => 10.0,
+            Craft::Libelinha => 32.0,
         }
     }
 
@@ -319,6 +358,7 @@ impl Craft {
         match self {
             Craft::Garca => (12.0, 8.0),
             Craft::Dirigivel => (12.0, 6.0),
+            Craft::Libelinha => (12.0, 6.0),
             craft if craft.low() => (7.0, 5.0),
             _ => (15.0, 12.0),
         }

@@ -21,7 +21,7 @@ export function suspended() {
 }
 
 export const SUSPENDED_TITLE = 'New simulations are off in this build';
-export const SUSPENDED_TEXT = 'The random-number streams for new scientific runs have not been approved for this build, so it does not compute, recompute or export runs. Everything already recorded can still be opened, played, analysed and compared.';
+export const SUSPENDED_TEXT = 'The random-number streams for new scientific runs have not been approved for this build, so it does not compute or recompute runs. Everything already recorded can still be opened, played, analysed and compared. A run in the library can be exported as a package marked not recomputed, and a scenario can be saved after a check against the catalogue.';
 
 /** The note shown wherever a run could otherwise start; null when runs are allowed. A page that says what
  *  to do instead passes `extra`; the full reason stays on Home and in Settings. */

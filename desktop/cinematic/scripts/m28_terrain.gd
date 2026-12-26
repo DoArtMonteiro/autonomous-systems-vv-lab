@@ -3,10 +3,12 @@ extends "res://scripts/m25_terrain.gd"
 ## Mantém as funções do M25 que a suspensão, os rastos e a câmara usam.
 
 const FOLDER := "res://terrain/m28/"
-const NAMES := ["sal", "colinas", "desfiladeiro", "lua", "tita", "vulcao", "gelo", "costa", "serra", "noctis", "karst"]
+const NAMES := ["sal", "colinas", "desfiladeiro", "lua", "tita", "vulcao", "gelo", "costa", "serra", "noctis", "karst", "ilhas"]
 
 var meta := {}
 var limit := 88.0
+## Há mar aberto: abaixo de zero vê-se a água e não o fundo.
+var sea := false
 var rings: Array[Dictionary] = []
 var _first := 0
 var _unit := 0.001
@@ -27,6 +29,7 @@ func load_world(world: String) -> bool:
 	# A base costeira é anterior ao campo `water`: o mar vem do ficheiro dos pontos, como no motor.
 	if not meta.has("water"):
 		meta.water = preload("res://scripts/m28_catalogue.gd").points(meta.name).get("water", [])
+	sea = meta.get("sea", false) or meta.name == "costa"
 	size = int(meta.size)
 	step = meta.step_mm / 1000.0
 	_unit = meta.unit_um / 1e6
@@ -65,6 +68,11 @@ func height(x: float, z: float) -> float:
 		return (a + (b - a) * f + (c - a) * g) * _unit
 	var d := data.decode_s16(at + 2 * size + 2)
 	return (d + (c - d) * (1.0 - f) + (b - d) * (1.0 - g)) * _unit
+
+
+## Altura do que se vê: o solo ou o mar.
+func surface(x: float, z: float) -> float:
+	return maxf(height(x, z), 0.0) if sea else height(x, z)
 
 
 func ring_height(ring: Dictionary, i: int, j: int) -> float:

@@ -10,8 +10,24 @@
    "name": "Buggies and haulers"
   },
   {
+   "id": "motorcycles",
+   "name": "Motorcycles"
+  },
+  {
+   "id": "tracked",
+   "name": "Tracked"
+  },
+  {
+   "id": "walkers",
+   "name": "Walkers"
+  },
+  {
    "id": "hovercraft",
    "name": "Hovercraft"
+  },
+  {
+   "id": "boats",
+   "name": "Boats"
   },
   {
    "id": "landers",
@@ -24,6 +40,10 @@
   {
    "id": "rotorcraft",
    "name": "Rotorcraft"
+  },
+  {
+   "id": "seaplanes",
+   "name": "Seaplanes"
   },
   {
    "id": "winged",
@@ -44,19 +64,25 @@
    "id": "manual",
    "name": "Manual",
    "drive": "You steer, accelerate and brake.",
-   "fly": "You set tilt and thrust directly."
+   "fly": "You set tilt and thrust directly.",
+   "sail": "You take the helm, throttle and sails.",
+   "ride": "You steer, accelerate and brake; it balances itself."
   },
   {
    "id": "assist",
    "name": "Assisted",
    "drive": "You drive; it slows for slopes and rocks, and resumes the route when you let go.",
-   "fly": "You command speed; it keeps the craft level."
+   "fly": "You command speed; it keeps the craft level.",
+   "sail": "You steer; it takes over the route when you let go.",
+   "ride": "You ride; it slows for slopes and rocks, and resumes the route when you let go."
   },
   {
    "id": "auto",
    "name": "Autonomous",
    "drive": "Click a place: it plans a route and drives there. Click again to send it on.",
-   "fly": "Click a place: it takes off, flies there and lands. Click again to send it on."
+   "fly": "Click a place: it takes off, flies there and lands. Click again to send it on.",
+   "sail": "Click open water: it plans a course around the shallows and goes there.",
+   "ride": "Click a place: it plans a route and rides there. Click again to send it on."
   }
  ],
  "notice": "Interactive approximation. Nothing here uses the laboratory's validated models, and recordings are not scientific evidence.",
@@ -194,6 +220,108 @@
    "credit": "Original model."
   },
   {
+   "id": "cabra",
+   "name": "Ibex Trail Bike",
+   "category": "motorcycles",
+   "engine": "wheels",
+   "body": "bike",
+   "summary": "Electric trail motorcycle. It leans into every turn, hops crests and falls over if you ask too much of it.",
+   "origin": "original",
+   "origin_note": "Fictional vehicle designed for this experience, shaped after electric trail bikes with a battery block and a long-travel fork.",
+   "behaviour": "A rigid body on two wheels. A rider who is not drawn is a limited turning force that keeps it upright and leans it into turns. Rider movement, tyre shape, chain and motor are not modelled. Values are plausible, not measured.",
+   "facts": [
+    [
+     "Wheelbase",
+     "1.45 m"
+    ],
+    [
+     "Top speed here",
+     "22 m/s"
+    ],
+    [
+     "Mass with rider",
+     "210 kg"
+    ]
+   ],
+   "scenarios": [
+    "free-drive",
+    "traverse",
+    "circuit",
+    "summit",
+    "night"
+   ],
+   "unavailable": {},
+   "credit": "Original model."
+  },
+  {
+   "id": "marmota",
+   "name": "Marmot Snowcat",
+   "category": "tracked",
+   "engine": "wheels",
+   "body": "snowcat",
+   "summary": "Tracked over-snow carrier with a glazed two-row cab. Slow and heavy, it climbs where wheels give up and turns on the spot.",
+   "origin": "original",
+   "origin_note": "Fictional vehicle designed for this experience, shaped after the tracked carriers used on snowfields.",
+   "behaviour": "Two tracks with their own speeds, each resting on five points. It steers by the difference between them and pivots when nearly stopped. Track links, snow that gives way, the front blade and the engine are not modelled. Values are plausible, not measured.",
+   "facts": [
+    [
+     "Length",
+     "5.6 m"
+    ],
+    [
+     "Top speed here",
+     "6 m/s"
+    ],
+    [
+     "Mass",
+     "4.5 t"
+    ]
+   ],
+   "scenarios": [
+    "free-drive",
+    "traverse",
+    "circuit",
+    "summit",
+    "night"
+   ],
+   "unavailable": {},
+   "credit": "Original model."
+  },
+  {
+   "id": "caranguejo",
+   "name": "Crab Walker",
+   "category": "walkers",
+   "engine": "wheels",
+   "body": "walker",
+   "summary": "Six-legged explorer with a two-seat cabin. It places each foot on its own and walks over ground that stops wheels.",
+   "origin": "original",
+   "origin_note": "Fictional vehicle designed for this experience. The alternating three-leg gait is the one insects and research walkers use.",
+   "behaviour": "Each foot picks its own spot and stays there until its next step. Grip is worked out for the whole body, and gait timing is invented.",
+   "facts": [
+    [
+     "Body length",
+     "3.6 m"
+    ],
+    [
+     "Top speed here",
+     "3 m/s"
+    ],
+    [
+     "Legs",
+     "6, three joints each"
+    ]
+   ],
+   "scenarios": [
+    "free-drive",
+    "traverse",
+    "circuit",
+    "summit",
+    "night"
+   ],
+   "unavailable": {},
+   "credit": "Original model."
+  },
+  {
    "id": "lontra",
    "name": "Otter Hovercraft",
    "category": "hovercraft",
@@ -230,6 +358,93 @@
     "lua": "An air cushion needs a thick atmosphere.",
     "gelo": "An air cushion needs a thick atmosphere.",
     "noctis": "An air cushion needs a thick atmosphere."
+   },
+   "credit": "Original model."
+  },
+  {
+   "id": "roaz",
+   "name": "Dolphin Rescue Boat",
+   "category": "boats",
+   "engine": "wheels",
+   "body": "boat",
+   "summary": "Rigid inflatable with twin outboards. It climbs onto the plane, leans into turns and slams through chop.",
+   "origin": "inspired",
+   "origin_note": "Original model in the style of inshore rescue boats. It does not reproduce a product or a service.",
+   "behaviour": "Four floating points on a simple swell. The bow rises on the way to planing and then settles. Values are plausible, not measured.",
+   "facts": [
+    [
+     "Length",
+     "8.4 m"
+    ],
+    [
+     "Top speed here",
+     "18 m/s"
+    ],
+    [
+     "Engines",
+     "2 outboards"
+    ]
+   ],
+   "scenarios": [
+    "free-drive",
+    "traverse",
+    "circuit",
+    "night"
+   ],
+   "unavailable": {
+    "sal": "There is no open water for a boat here.",
+    "colinas": "There is no open water for a boat here.",
+    "desfiladeiro": "There is no open water for a boat here.",
+    "lua": "There is no open water for a boat here.",
+    "tita": "There is no open water for a boat here.",
+    "vulcao": "There is no open water for a boat here.",
+    "gelo": "There is no open water for a boat here.",
+    "costa": "There is no mooring for a boat here.",
+    "noctis": "There is no open water for a boat here."
+   },
+   "credit": "Original model."
+  },
+  {
+   "id": "garajau",
+   "name": "Tern Sailing Yacht",
+   "category": "boats",
+   "engine": "wheels",
+   "body": "boat",
+   "summary": "Small keel yacht driven by the wind. It heels, tacks its way upwind and uses its engine only to moor.",
+   "origin": "inspired",
+   "origin_note": "Original model of a generic small cruising yacht.",
+   "behaviour": "Speed follows a simplified polar for the angle to the wind, set livelier than a real cruiser. Pointed straight into the wind it only creeps.",
+   "facts": [
+    [
+     "Length",
+     "7.6 m"
+    ],
+    [
+     "Mast",
+     "10.5 m"
+    ],
+    [
+     "Sails",
+     "Mainsail and jib"
+    ]
+   ],
+   "scenarios": [
+    "free-drive",
+    "traverse",
+    "circuit",
+    "night"
+   ],
+   "unavailable": {
+    "sal": "There is no open water for a boat here.",
+    "colinas": "There is no open water for a boat here.",
+    "desfiladeiro": "There is no open water for a boat here.",
+    "lua": "There is no open water for a boat here.",
+    "tita": "There is no open water for a boat here.",
+    "vulcao": "There is no open water for a boat here.",
+    "gelo": "There is no open water for a boat here.",
+    "costa": "There is no mooring for a boat here.",
+    "noctis": "There is no open water for a boat here.",
+    "karst": "There is not enough wind here to sail."
    },
    "credit": "Original model."
   },
@@ -477,7 +692,8 @@
     "gelo": "There is no air here, so rotors produce no lift.",
     "noctis": "The Martian air is too thin to lift 875 kg.",
     "serra": "Its rotors cannot lift 875 kg in Earth's gravity.",
-    "karst": "Its rotors cannot lift 875 kg in Earth's gravity."
+    "karst": "Its rotors cannot lift 875 kg in Earth's gravity.",
+    "ilhas": "Its rotors cannot lift 875 kg in Earth's gravity."
    },
    "credit": "Original model."
   },
@@ -521,6 +737,93 @@
    "credit": "Original model."
   },
   {
+   "id": "libelinha",
+   "name": "Dragonfly Helicopter",
+   "category": "rotorcraft",
+   "engine": "rotor",
+   "summary": "Five-seat turbine helicopter on skids. Quick over ridges, and it can land without its engine if you keep the rotor turning.",
+   "origin": "inspired",
+   "origin_note": "Original model of a generic light turbine helicopter. It does not reproduce a product.",
+   "behaviour": "Same rotor model as the drones, with rotor speed that stores energy for a landing without power. Ground effect and blade dynamics are left out.",
+   "facts": [
+    [
+     "Rotor",
+     "10.2 m, 3 blades"
+    ],
+    [
+     "Mass",
+     "1.5 t"
+    ],
+    [
+     "Seats",
+     "5"
+    ]
+   ],
+   "scenarios": [
+    "free",
+    "hop",
+    "survey",
+    "slope",
+    "descent",
+    "no-engine"
+   ],
+   "unavailable": {
+    "sal": "The Martian air is too thin for these rotors.",
+    "colinas": "The Martian air is too thin for these rotors.",
+    "desfiladeiro": "The Martian air is too thin for these rotors.",
+    "noctis": "The Martian air is too thin for these rotors.",
+    "lua": "There is no air here, so rotors produce no lift.",
+    "gelo": "There is no air here, so rotors produce no lift."
+   },
+   "credit": "Original model."
+  },
+  {
+   "id": "pelicano",
+   "name": "Pelican Floatplane",
+   "category": "seaplanes",
+   "engine": "plane",
+   "body": "floatplane",
+   "summary": "High-wing utility plane on two floats. It taxis, runs, lifts off the water and alights into the wind.",
+   "origin": "inspired",
+   "origin_note": "Original model in the style of radial-engine bush planes. It does not reproduce a product.",
+   "behaviour": "Wing lift, drag and stall, propeller thrust and float drag are simplified. It lands only on open water.",
+   "facts": [
+    [
+     "Wingspan",
+     "14.6 m"
+    ],
+    [
+     "Mass",
+     "2.1 t"
+    ],
+    [
+     "Cruise here",
+     "38 m/s"
+    ]
+   ],
+   "scenarios": [
+    "free",
+    "hop",
+    "survey",
+    "descent",
+    "no-engine"
+   ],
+   "unavailable": {
+    "sal": "The Martian air is too thin for this wing.",
+    "colinas": "The Martian air is too thin for this wing.",
+    "desfiladeiro": "The Martian air is too thin for this wing.",
+    "lua": "There is no air here, so wings produce no lift.",
+    "tita": "There is no open water long enough for a floatplane here.",
+    "vulcao": "There is no open water long enough for a floatplane here.",
+    "gelo": "There is no air here, so wings produce no lift.",
+    "costa": "There is no mooring for a floatplane here.",
+    "serra": "There is no open water long enough for a floatplane here.",
+    "noctis": "The Martian air is too thin for this wing.",
+    "karst": "There is no open water long enough for a floatplane here."
+   },
+   "credit": "Original model."
+  },
+  {
    "id": "garca",
    "name": "Heron Tiltrotor",
    "category": "winged",
@@ -556,6 +859,49 @@
     "lua": "There is no air here, so wings and rotors produce no lift.",
     "gelo": "There is no air here, so wings and rotors produce no lift.",
     "noctis": "The Martian air is too thin for its wings and rotors."
+   },
+   "credit": "Original model."
+  },
+  {
+   "id": "cegonha",
+   "name": "Stork Bush Plane",
+   "category": "winged",
+   "engine": "plane",
+   "body": "bush",
+   "summary": "Two-seat high-wing tailwheel plane on big soft tyres. It taxis out, takes off from open ground and lands where there is a clear strip.",
+   "origin": "original",
+   "origin_note": "Fictional vehicle designed for this experience, shaped after fabric-covered bush planes with tundra tyres.",
+   "behaviour": "A rigid body with simplified wing, tail and propeller forces on three sprung wheels. It picks a strip from the terrain, taxis to it and lands on another. Structural flex, engine behaviour, propeller torque, tyre deformation and weather beyond a steady breeze are not modelled. Values are plausible, not measured.",
+   "facts": [
+    [
+     "Span",
+     "10.85 m"
+    ],
+    [
+     "Stall speed here",
+     "14.5 m/s with flaps"
+    ],
+    [
+     "Cruise here",
+     "38 m/s"
+    ]
+   ],
+   "scenarios": [
+    "free",
+    "hop",
+    "survey",
+    "descent",
+    "no-engine"
+   ],
+   "unavailable": {
+    "sal": "The Martian air is too thin for this wing.",
+    "colinas": "The Martian air is too thin for this wing.",
+    "desfiladeiro": "The Martian air is too thin for this wing.",
+    "noctis": "The Martian air is too thin for this wing.",
+    "lua": "There is no air here, so wings produce no lift.",
+    "gelo": "There is no air here, so wings produce no lift.",
+    "tita": "No smooth strip long enough to take off.",
+    "vulcao": "No smooth strip long enough to take off."
    },
    "credit": "Original model."
   },
@@ -675,6 +1021,13 @@
    "place": "Earth",
    "kind": "fictional",
    "summary": "1.5 km of limestone towers over a winding river and rice fields. Wheels cross at the ford; a hovercraft crosses anywhere."
+  },
+  {
+   "id": "ilhas",
+   "name": "Mist Archipelago",
+   "place": "Earth",
+   "kind": "fictional",
+   "summary": "2 km of green islands, sea stacks and sheltered channels. Open water for boats and floatplanes, a landing strip and trails on the main island."
   }
  ],
  "scenarios": [
@@ -746,6 +1099,14 @@
    "failure": true
   },
   {
+   "id": "no-engine",
+   "name": "Engine failure",
+   "kind": "fly",
+   "summary": "The engine stops high above the ground. Glide or autorotate down and land without power.",
+   "start": "descida",
+   "failure": true
+  },
+  {
    "id": "survey",
    "name": "Survey",
    "kind": "fly",
@@ -755,6 +1116,60 @@
  ],
  "featured": [
   {
+   "id": "sail",
+   "title": "Sail between islands",
+   "vehicle": "garajau",
+   "world": "ilhas",
+   "scenario": "free-drive",
+   "mode": "auto",
+   "summary": "Point at a channel. The yacht trims its sails and tacks there if the wind is against you."
+  },
+  {
+   "id": "seaplane",
+   "title": "Fly from the water",
+   "vehicle": "pelicano",
+   "world": "ilhas",
+   "scenario": "free",
+   "mode": "auto",
+   "summary": "Click a bay on the far side. The floatplane takes off, crosses the islands and alights there."
+  },
+  {
+   "id": "bush",
+   "title": "Fly from a meadow",
+   "vehicle": "cegonha",
+   "world": "ilhas",
+   "scenario": "free",
+   "mode": "auto",
+   "summary": "Click clear ground on the island. The bush plane taxis out, takes off and lands there."
+  },
+  {
+   "id": "walk",
+   "title": "Walk on six legs",
+   "vehicle": "caranguejo",
+   "world": "desfiladeiro",
+   "scenario": "free-drive",
+   "mode": "auto",
+   "summary": "Send the walker over the canyon floor and watch it place each foot."
+  },
+  {
+   "id": "ride",
+   "title": "Ride a trail bike",
+   "vehicle": "cabra",
+   "world": "colinas",
+   "scenario": "circuit",
+   "mode": "auto",
+   "summary": "Six gates across red hills. Watch the bike lean into every turn."
+  },
+  {
+   "id": "autorotate",
+   "title": "Land without an engine",
+   "vehicle": "libelinha",
+   "world": "serra",
+   "scenario": "no-engine",
+   "mode": "auto",
+   "summary": "The turbine stops above an alpine valley. The rotor keeps turning and brings it down."
+  },
+  {
    "id": "tour",
    "title": "Fly anywhere",
    "vehicle": "saltador",
@@ -762,24 +1177,6 @@
    "scenario": "free",
    "mode": "auto",
    "summary": "Click a crater rim. The hopper takes off, flies there and lands. Then pick the next one."
-  },
-  {
-   "id": "cross",
-   "title": "Cross on wings",
-   "vehicle": "garca",
-   "world": "serra",
-   "scenario": "free",
-   "mode": "auto",
-   "summary": "Lift off beside the lake, tilt into cruise and land wherever you point."
-  },
-  {
-   "id": "drive",
-   "title": "Point and drive",
-   "vehicle": "rover",
-   "world": "colinas",
-   "scenario": "free-drive",
-   "mode": "auto",
-   "summary": "Pick a ridge. The rover plans a way around the rocks and drives there."
   },
   {
    "id": "booster",

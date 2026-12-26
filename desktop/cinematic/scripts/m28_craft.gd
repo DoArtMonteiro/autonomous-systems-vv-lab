@@ -25,6 +25,8 @@ const DERIVED := {
 
 var spec := {}
 var rotor := false
+## Gasta bateria e não combustível.
+var electric := false
 var fixed := false
 var terrain
 var airless := false
@@ -210,7 +212,7 @@ func pose(state: Dictionary, clock: float, running: bool) -> void:
 	# Jato: para no solo e segue a inclinação da tubeira.
 	_engine.quaternion = Quaternion(Vector3.UP, Vector3(state.gimbal.x, 1.0, -state.gimbal.y).normalized())
 	var nozzle: Vector3 = position - up * spec.centre
-	var clear: float = maxf(0.2, (nozzle.y - terrain.height(nozzle.x, nozzle.z)) / maxf(up.y, 0.2))
+	var clear: float = maxf(0.2, (nozzle.y - terrain.surface(nozzle.x, nozzle.z)) / maxf(up.y, 0.2))
 	var length: float = spec.reach * (0.35 + 0.65 * state.throttle) * (1.35 if airless else 1.0) if state.throttle > 0.03 else 0.0
 	Stage.set_plume(_plume, length / spec.flame, clock, clear / spec.flame, state.throttle)
 	_plume.light.shadow_enabled = false
@@ -219,7 +221,7 @@ func pose(state: Dictionary, clock: float, running: bool) -> void:
 
 
 func _sweep(hit: Vector3, force: float, running: bool) -> void:
-	_dust.global_transform = Transform3D(Basis(Quaternion(Vector3.UP, terrain.normal(hit.x, hit.z))), Vector3(hit.x, terrain.height(hit.x, hit.z) + 0.15, hit.z))
+	_dust.global_transform = Transform3D(Basis(Quaternion(Vector3.UP, terrain.normal(hit.x, hit.z))), Vector3(hit.x, terrain.surface(hit.x, hit.z) + 0.15, hit.z))
 	_dust.emitting = running and force > 0.04
 	_dust.amount_ratio = clampf(force * 1.6, 0.05, 1.0)
 	_dust.speed_scale = 1.0 if running else 0.0

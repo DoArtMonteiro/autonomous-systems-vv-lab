@@ -4,13 +4,21 @@ extends "res://scripts/m25_world.gd"
 ## O aspeto vem de m28_looks.gd e o detalhe de m28_quality.gd.
 ##
 ## Funções públicas: build(terrain), set_light("day"|"low"|"night"), set_dusk(bool), apply(),
-## refresh(eye, focus). `focus` é a posição do veículo: os ladrilhos junto dele ficam no nível mais fino.
+## refresh(eye, focus), sea_level(at). `focus` é a posição do veículo: os ladrilhos junto dele ficam no nível
+## mais fino. `sea_level(Vector2(x, z))` é a altura da água desenhada, ou -INF em terra.
 
 const Looks := preload("res://scripts/m28_looks.gd")
 const Quality := preload("res://scripts/m28_quality.gd")
 const STONES := "res://assets/m28/rocks.glb"
 const LAUNCH := "res://assets/m28/world/launch.glb"
 const SCRUB := "res://assets/m28/world/scrub.glb"
+const ISLES := "res://assets/m28/world/ilhas.glb"
+## Ondulação do arquipélago: [amplitude, número de onda, frequência, desvio em radianos ao rumo do vento].
+## São os números de m28_water.gdshader; a soma das amplitudes é de 0,108 m.
+const SWELL := [[0.058, 0.21, 1.43, 0.0], [0.034, 0.37, 1.90, 0.61], [0.016, 0.53, 2.28, -0.87]]
+## Meia largura densa da malha do mar, que acompanha a câmara, e passo dos vértices.
+const SEA_NEAR := 300.0
+const SEA_STEP := 3.0
 static var CACHE: String = preload("res://scripts/m28_places.gd").cache()
 ## Distância mínima de cada nível simplificado, em metros, e erro tolerado por metro de distância.
 const FLOOR: Array[float] = [14.0, 34.0, 80.0]
@@ -41,6 +49,14 @@ var _features := PackedByteArray()
 var _mid := PackedFloat32Array()
 var _mid_side := 0
 var _mid_step := 1.0
+## Arquipélago: mar em volta, alturas finas, pedras digitalizadas, balizas e o facho do farol.
+var _sea_item: MeshInstance3D
+var _sea_material: ShaderMaterial
+var _bed_map: Texture2D
+var _sea_clock := 0.0
+var _boulders: Array = []
+var _buoys: Array[Node3D] = []
+var _beam: Node3D
 
 
 func build(source) -> void:
@@ -61,9 +77,15 @@ func build(source) -> void:
 		_vegetation()
 	if terrain.meta.has("pads"):
 		_huts()
+	if look.has("sea"):
+		_open_sea()
+		_village()
+		_shores()
+		_island_scrub()
 	if look.has("alpine"):
 		_forest()
-		_meadow()
+		if not look.has("sea"):
+			_meadow()
 	if look.has("arches"):
 		_arches()
 	set_light("day")
@@ -112,6 +134,8 @@ func set_light(state: String) -> void:
 		lamp.visible = night
 	for material in _glass:
 		material.emission_energy_multiplier = 3.5 if night else 0.0
+	if _beam:
+		_beam.visible = night
 	environment.fog_density = _fog
 
 
@@ -150,6 +174,9 @@ func refresh(eye: Vector3, focus := Vector3.INF) -> void:
 		return
 	_eye = eye
 	_focus = focus
+	if _sea_item:
+		# Passos inteiros da malha, para os vértices não deslizarem sobre as ondas.
+		_sea_item.position = Vector3(snappedf(eye.x, SEA_STEP), 0.0, snappedf(eye.z, SEA_STEP))
 	# Em altitude a neblina rareia, para o solo não desaparecer visto de cima.
 	environment.fog_density = _fog / (1.0 + maxf(0.0, eye.y - _level) / (110.0 if look.has("haze") else 260.0))
 	var shadows: float = sun.directional_shadow_max_distance
@@ -273,6 +300,7 @@ func _ground() -> void:
 		_scrub = _block(scene, inner.m)
 	var fine := _floats(terrain.data, terrain._first, terrain.size * terrain.size, terrain.meta.unit_um / 1e6)
 	var maps := _relief(fine, terrain.size, terrain.step)
+	_bed_map = maps[0]
 	var sands: Image = terrain.sand_image()
 	sands.generate_mipmaps()
 	var material := _layer_material(maps, ImageTexture.create_from_image(sands), _bytes(_block(scene, inner.m)),
@@ -320,6 +348,9 @@ func _layer(material: ShaderMaterial, side: int, step: float, span: float, cells
 			var south := span - row * length
 			if hole > 0.0 and west >= -hole - 0.01 and west + length <= hole + 0.01 and south <= hole + 0.01 and south - length >= -hole - 0.01:
 				continue
+			# No arquipélago o fundo está sob um mar opaco: os ladrilhos todos submersos não se desenham.
+			if look.has("sea") and _highest(heights, side, column * cells, row * cells, cells) < -1.5:
+				continue
 			var error: Array = errors[row * count + column]
 			var bottom := 1e9
 			var top := -1e9
@@ -345,6 +376,14 @@ func _layer(material: ShaderMaterial, side: int, step: float, span: float, cells
 			_tiles.append({"node": item, "level": -1, "inner": inner, "meshes": _patches[key],
 				"errors": [error[0] / 100.0, error[1] / 100.0, error[2] / 100.0],
 				"low": item.position + Vector3(0, bottom, -length), "high": item.position + Vector3(length, top, 0)})
+
+
+func _highest(heights: PackedFloat32Array, side: int, column: int, row: int, cells: int) -> float:
+	var top := -1e9
+	for j in range(row, row + cells + 1):
+		for i in range(column, column + cells + 1):
+			top = maxf(top, heights[j * side + i])
+	return top
 
 
 func _layer_material(maps: Array, sands: Texture2D, mask: Texture2D, side: int, step: float, span: float) -> ShaderMaterial:
@@ -374,6 +413,11 @@ func _layer_material(maps: Array, sands: Texture2D, mask: Texture2D, side: int, 
 		material.set_shader_parameter(field, fields[field])
 	if terrain.meta.has("launch"):
 		_pave(material)
+	elif look.has("coast"):
+		# Sem betão: as plataformas do sombreador vão para longe, ou pintavam um ponto na origem.
+		var away := Vector4(1e6, 1e6, 0.0, 0.0)
+		material.set_shader_parameter("pads", PackedVector4Array([away, away]))
+		material.set_shader_parameter("apron", away)
 	for entry in [["crust", "Ground079L"], ["sand", "Ground093A"]]:
 		for slot in [["color", "albedo"], ["normal", "normal_gl"], ["rough", "roughness"]]:
 			material.set_shader_parameter(entry[0] + "_" + slot[0], _texture(GROUND + "%s/%s_%s.jpg" % [entry[1], entry[1], slot[1]]))
@@ -516,6 +560,9 @@ func _rocks() -> void:
 	if scene == null:
 		return
 	var tint: Color = Color(look.strata[1] as String).lerp(Color(look.crust[1] as String), 0.5)
+	if look.has("sea"):
+		# Basalto: escuro, sem o verde da crosta.
+		tint = Color(look.strata[1] as String)
 	var icy := look.has("ice")
 	var meshes := []
 	var seen := {}
@@ -550,6 +597,7 @@ func _rocks() -> void:
 			levels.append(item.mesh)
 		meshes.append(levels)
 	scene.free()
+	_boulders = meshes
 	var groups := {}
 	for stone in terrain.stones:
 		# A partir de 100 são colisores invisíveis das estruturas.
@@ -821,6 +869,9 @@ func _channel(x: float, z: float, at: int, none: float) -> float:
 
 ## Distância à margem em metros, negativa dentro de água.
 func _wet(x: float, z: float) -> float:
+	if look.has("sea"):
+		# No arquipélago a água é o que fica abaixo de zero: basta a cota.
+		return (terrain.height(x, z) - 0.4) * 8.0
 	return (_channel(x, z, 0, 1.0) - 0.5) * 16.0
 
 
@@ -900,7 +951,7 @@ func _huts() -> void:
 			var a := k * PI / 4.0
 			_part(self, _box(Vector3(0.25, 0.35, 0.25)), light, Vector3(x + cos(a) * radius, y + 0.15, z + sin(a) * radius))
 		_lamp(Vector3(x, y + 7.0, z), 3.0, radius * 2.2)
-	for hut in terrain.meta.huts:
+	for hut in terrain.meta.get("huts", []):
 		var x: float = hut.x / 1000.0
 		var z: float = -hut.y / 1000.0
 		var house := Node3D.new()
@@ -1007,15 +1058,17 @@ func _crown(sides: int, rings: int) -> ArrayMesh:
 
 ## Coníferas numa grelha de cinco metros, deslocadas por uma função fixa, só onde o canal de floresta deixa.
 func _forest() -> void:
-	const GAP := 5.2
+	# No arquipélago as copas são largas, baixas e juntas, com o tronco quase todo escondido.
+	var isles := look.has("sea")
+	var gap := 4.4 if isles else 5.2
 	var places := []
 	var reach: float = terrain.half - 6.0
-	var count := int(2.0 * reach / GAP)
+	var count := int(2.0 * reach / gap)
 	for j in count:
 		for i in count:
 			var n := j * count + i
-			var x := -reach + i * GAP + 3.4 * (fposmod(n * 0.6180339, 1.0) - 0.5) + 1.1 * sin(j * 2.3)
-			var z := -reach + j * GAP + 3.4 * (fposmod(n * 0.7548776, 1.0) - 0.5) + 1.1 * sin(i * 3.1)
+			var x := -reach + i * gap + 3.4 * (fposmod(n * 0.6180339, 1.0) - 0.5) + 1.1 * sin(j * 2.3)
+			var z := -reach + j * gap + 3.4 * (fposmod(n * 0.7548776, 1.0) - 0.5) + 1.1 * sin(i * 3.1)
 			var wood := _channel(x, z, 2, 0.0)
 			if wood < 0.15 or wood < fposmod(n * 0.5698403, 1.0) * 0.9 or _wet(x, z) < 3.0 or _channel(x, z, 1, 1.0) * 16.0 < 5.5:
 				continue
@@ -1023,7 +1076,12 @@ func _forest() -> void:
 			if y > 165.0 + 30.0 * sin(x * 0.021) or terrain.normal(x, z, 2.0).y < 0.66:
 				continue
 			var tall := (5.0 + 7.5 * pow(fposmod(n * 0.3819661, 1.0), 1.6)) * (0.6 + 0.4 * wood) * (1.0 - 0.35 * smoothstep(110.0, 180.0, y))
-			places.append(Transform3D(Basis(Vector3.UP, n * 2.4).scaled(Vector3(tall * 0.92, tall, tall * 0.92)), Vector3(x, y - 0.35, z)))
+			var size := Vector3(tall * 0.92, tall, tall * 0.92)
+			var foot := y - 0.35
+			if isles:
+				size = Vector3(tall * 1.12, tall * 0.74, tall * 1.12)
+				foot = y - 0.2 * tall
+			places.append(Transform3D(Basis(Vector3.UP, n * 2.4).scaled(size), Vector3(x, foot, z)))
 	# Uma ordem dispersa, para qualquer prefixo cobrir o bloco por igual no perfil Fluido.
 	var order := range(places.size())
 	order.sort_custom(func(a, b): return fposmod(a * 0.6180339, 1.0) < fposmod(b * 0.6180339, 1.0))
@@ -1128,35 +1186,404 @@ func _arches() -> void:
 	# x, z, meia largura, altura, espessura e rumo.
 	for arch in [[-250.0, -830.0, 46.0, 62.0, 10.0, 0.25], [850.0, 120.0, 34.0, 48.0, 8.0, 1.35], [-840.0, 330.0, 56.0, 74.0, 12.0, -1.1],
 			[310.0, 905.0, 28.0, 40.0, 7.0, 0.1]]:
-		var tool_ := SurfaceTool.new()
-		tool_.begin(Mesh.PRIMITIVE_TRIANGLES)
-		const ALONG := 48
-		const AROUND := 14
-		var points := []
-		for i in ALONG + 1:
-			var t := float(i) / ALONG
-			var angle := PI * t
-			var spine := Vector3(-cos(angle) * arch[2], pow(sin(angle), 0.8) * arch[3] - 8.0, 0.0)
-			var out := Vector3(-cos(angle), sin(angle), 0.0)
-			var thick: float = arch[4] * (1.0 + 0.9 * pow(absf(cos(angle)), 3.0) + 0.18 * sin(t * 37.0 + arch[0]))
-			for k in AROUND:
-				var a := k * TAU / AROUND
-				var rough := 1.0 + 0.22 * sin(3.0 * a + t * 23.0) + 0.14 * sin(5.0 * a - t * 61.0)
-				points.append(spine + (out * cos(a) + Vector3.BACK * sin(a) * 0.75) * thick * rough)
-		for i in ALONG:
-			for k in AROUND:
-				var a := i * AROUND + k
-				var b := i * AROUND + (k + 1) % AROUND
-				for at in [a, b, a + AROUND, b, b + AROUND, a + AROUND]:
-					var v: Vector3 = points[at]
-					var band := 0.5 + 0.5 * sin(v.y * 0.42 + 2.0 * sin(v.y * 0.13))
-					tool_.set_color((tones[0] as Color).lerp(tones[1], band).lerp(tones[2], maxf(0.0, sin(v.y * 0.29 + 1.7)) * 0.5))
-					tool_.add_vertex(v)
-		tool_.generate_normals()
 		var item := MeshInstance3D.new()
-		item.mesh = tool_.commit()
+		item.mesh = _span(arch[2], arch[3], arch[4], arch[0], tones)
 		item.material_override = material
 		item.position = _footing(Vector2(arch[0], arch[1]), arch[2], arch[4], arch[5])
 		item.rotation.y = arch[5]
 		item.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(item)
+
+
+## Malha de um arco de rocha: meia largura, altura, espessura, fase do contorno e três tons de estrato.
+func _span(half_: float, rise: float, thickness: float, phase: float, tones: Array) -> ArrayMesh:
+	var tool_ := SurfaceTool.new()
+	tool_.begin(Mesh.PRIMITIVE_TRIANGLES)
+	const ALONG := 48
+	const AROUND := 14
+	var points := []
+	for i in ALONG + 1:
+		var t := float(i) / ALONG
+		var angle := PI * t
+		var spine := Vector3(-cos(angle) * half_, pow(sin(angle), 0.8) * rise - 8.0, 0.0)
+		var out := Vector3(-cos(angle), sin(angle), 0.0)
+		var thick: float = thickness * (1.0 + 0.9 * pow(absf(cos(angle)), 3.0) + 0.18 * sin(t * 37.0 + phase))
+		for k in AROUND:
+			var a := k * TAU / AROUND
+			var rough := 1.0 + 0.22 * sin(3.0 * a + t * 23.0) + 0.14 * sin(5.0 * a - t * 61.0)
+			points.append(spine + (out * cos(a) + Vector3.BACK * sin(a) * 0.75) * thick * rough)
+	for i in ALONG:
+		for k in AROUND:
+			var a := i * AROUND + k
+			var b := i * AROUND + (k + 1) % AROUND
+			for at in [a, b, a + AROUND, b, b + AROUND, a + AROUND]:
+				var v: Vector3 = points[at]
+				var band := 0.5 + 0.5 * sin(v.y * 0.42 + 2.0 * sin(v.y * 0.13))
+				tool_.set_color((tones[0] as Color).lerp(tones[1], band).lerp(tones[2], maxf(0.0, sin(v.y * 0.29 + 1.7)) * 0.5))
+				tool_.add_vertex(v)
+	tool_.generate_normals()
+	return tool_.commit()
+
+
+# --- Arquipélago ---
+
+## Mar até ao horizonte em todas as direções: a água da costa, com o fundo desenhado pelo sombreador.
+## A malha acompanha a câmara; é densa até SEA_NEAR metros e larga daí em diante.
+func _open_sea() -> void:
+	var axis := PackedFloat32Array([-14000, -8000, -4500, -2600, -1500, -900, -540, -390])
+	for i in int(2.0 * SEA_NEAR / SEA_STEP) + 1:
+		axis.append(-SEA_NEAR + i * SEA_STEP)
+	axis.append_array(PackedFloat32Array([390, 540, 900, 1500, 2600, 4500, 8000, 14000]))
+	var width := axis.size()
+	var vertices := PackedVector3Array()
+	var indices := PackedInt32Array()
+	for z in axis:
+		for x in axis:
+			vertices.append(Vector3(x, 0.0, z))
+	for j in width - 1:
+		for i in width - 1:
+			var a := j * width + i
+			indices.append_array([a, a + 1, a + width, a + 1, a + width + 1, a + width])
+	var water := preload("res://shaders/m28_water.gdshader")
+	var variant := Shader.new()
+	variant.code = water.code.replace("render_mode diffuse_burley, cull_back;", "render_mode diffuse_burley, cull_back;\n#define SEA")
+	_sea_material = ShaderMaterial.new()
+	_sea_material.shader = variant
+	var fields := {"seabed": _seabed, "SPAN": (_mid_side - 1) / 2.0 * _mid_step, "noise_map": _noise, "bed_map": _bed_map,
+		"bed_half": terrain.half, "bed_step": terrain.step, "bed_side": float(terrain.size), "wind_way": _wind()}
+	for field in fields:
+		_sea_material.set_shader_parameter(field, fields[field])
+	_sea_item = MeshInstance3D.new()
+	_sea_item.mesh = _mesh(vertices, PackedVector3Array(), indices)
+	_sea_item.material_override = _sea_material
+	_sea_item.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_sea_item.custom_aabb = AABB(Vector3(-14000, -1, -14000), Vector3(28000, 2, 28000))
+	add_child(_sea_item)
+
+
+## Para onde o vento sopra, em coordenadas da cena.
+func _wind() -> Vector2:
+	var wind: Array = terrain.meta.wind_mm_s
+	return Vector2(wind[0], -wind[1]).normalized()
+
+
+func _process(delta: float) -> void:
+	if _sea_material == null:
+		return
+	_sea_clock = fmod(_sea_clock + delta, 3600.0)
+	_sea_material.set_shader_parameter("sea_time", _sea_clock)
+	for buoy in _buoys:
+		var at := Vector2(buoy.position.x, buoy.position.z)
+		buoy.position.y = sea_level(at)
+		buoy.rotation.x = 0.07 * sin(_sea_clock * 1.7 + at.x)
+		buoy.rotation.z = 0.06 * sin(_sea_clock * 1.3 + at.y)
+	if _beam and _beam.visible:
+		_beam.rotation.y = _sea_clock * 0.7
+
+
+## Altura da água desenhada no ponto (x, z) da cena, para esteiras e salpicos, ou -INF em terra.
+## No arquipélago segue a ondulação do sombreador (menos de 0,11 m); nos outros mundos é o nível médio.
+func sea_level(at: Vector2) -> float:
+	if look.has("sea"):
+		var bed := _bed(at.x, at.y)
+		if bed >= 0.0:
+			return -INF
+		var eye := get_viewport().get_camera_3d()
+		var near := 1.0
+		if eye:
+			near = 1.0 - smoothstep(150.0, SEA_NEAR - 10.0, at.distance_to(Vector2(eye.global_position.x, eye.global_position.z)))
+		var way := _wind()
+		var height := 0.0
+		for wave in SWELL:
+			height += wave[0] * sin(way.rotated(wave[3]).dot(at) * wave[1] - _sea_clock * wave[2])
+		return height * near * clampf(-bed * 0.6, 0.0, 1.0)
+	if terrain.meta.has("launch"):
+		return 0.0 if at.y > 136.0 and _bed(at.x, at.y) < 0.0 else -INF
+	for c in terrain.meta.get("water", []):
+		var close := Geometry2D.get_closest_point_to_segment(at, Vector2(c[0], -c[1]) / 1000.0, Vector2(c[2], -c[3]) / 1000.0)
+		if at.distance_to(close) < c[4] / 1000.0:
+			return terrain.height(at.x, at.y)
+	return -INF
+
+
+func _bed(x: float, z: float) -> float:
+	if maxf(absf(x), absf(z)) < terrain.half:
+		return terrain.height(x, z)
+	var span := (_mid_side - 1) / 2.0 * _mid_step
+	return _beyond(x, z) if maxf(absf(x), absf(z)) < span else -20.0
+
+
+## Ponto do cabeçalho, em milímetros e com y a norte, para a cena.
+func _spot(p: Array) -> Vector2:
+	return Vector2(p[0], -p[1]) / 1000.0
+
+
+func _place(source: Node, name_: String, at: Vector3, turn := 0.0) -> Node3D:
+	var model := source.find_child(name_, true, false) as Node3D
+	if model == null:
+		return null
+	var item := model.duplicate() as Node3D
+	item.position = at
+	item.rotation = Vector3(0.0, turn, 0.0)
+	add_child(item)
+	return item
+
+
+## Aldeia, capela, cais, farol, balizas e botes, nas posições do cabeçalho.
+func _village() -> void:
+	var source := _model(ISLES)
+	if source == null:
+		push_error("Falta o modelo do arquipélago: " + ISLES)
+		return
+	var ground := func(p: Vector2, lift: float) -> Vector3: return Vector3(p.x, terrain.height(p.x, p.y) + lift, p.y)
+	var houses: Array = terrain.meta.houses
+	for i in houses.size():
+		var spot := _spot(houses[i])
+		_place(source, "house%d" % int(houses[i][3]), ground.call(spot, 0.0), deg_to_rad(houses[i][2]))
+		if i % 3 == 0:
+			_lamp(ground.call(spot + Vector2(0.0, 4.2), 2.6), 1.6, 12.0)
+	var church: Array = terrain.meta.chapel
+	_place(source, "chapel", ground.call(_spot(church), 0.0), deg_to_rad(church[2]))
+	_lamp(ground.call(_spot(church) + Vector2(0.0, 6.5), 4.0), 2.0, 16.0)
+	# O cais desenha-se para sul a partir da margem, com a cota zero no nível do mar.
+	var shore := _spot(terrain.meta.pier[0])
+	_place(source, "pier", Vector3(shore.x, 0.0, shore.y))
+	for k in [1, 6, 11]:
+		_lamp(Vector3(shore.x - 1.35, 3.8, shore.y + 1.0 + k * 3.05), 2.2, 13.0)
+	var tower := _spot(terrain.meta.lighthouse)
+	var foot: Vector3 = ground.call(tower, 0.0)
+	_place(source, "lighthouse", foot)
+	_lamp(foot + Vector3.UP * 15.8, 6.0, 40.0)
+	_beam = _lantern(foot + Vector3.UP * 15.75)
+	var tones := ["buoy_red", "buoy_green", "buoy_yellow"]
+	for buoy in terrain.meta.buoys:
+		var p := _spot(buoy)
+		var item := _place(source, tones[int(buoy[2])], Vector3(p.x, 0.0, p.y))
+		if item:
+			_buoys.append(item)
+	for boat in terrain.meta.dinghies:
+		var item := _place(source, "dinghy", ground.call(_spot(boat), 0.05), deg_to_rad(boat[2]))
+		if item:
+			item.rotation.z = 0.12
+	for item in source.find_children("*", "MeshInstance3D", true, false):
+		for i in item.mesh.get_surface_count():
+			var material := item.mesh.surface_get_material(i) as BaseMaterial3D
+			if material and material.resource_name.begins_with("lamp") and material not in _glass:
+				material.emission_enabled = true
+				material.emission = Color("7a5426") if material.resource_name.begins_with("lamp_window") else Color("ffd9a0")
+				material.emission_energy_multiplier = 0.0
+				_glass.append(material)
+	source.free()
+
+
+## Dois fachos opostos, só à noite. Não iluminam o solo.
+func _lantern(at: Vector3) -> Node3D:
+	var beam := Node3D.new()
+	beam.position = at
+	var material := StandardMaterial3D.new()
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	material.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	material.vertex_color_use_as_albedo = true
+	material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	material.disable_fog = true
+	# Dois cones abertos que se apagam com a distância, para não mostrarem um bordo no fim.
+	var tool_ := SurfaceTool.new()
+	tool_.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for side in [-1.0, 1.0]:
+		for k in 14:
+			var ring := func(i: int, far: bool) -> Vector3:
+				var turn := i * TAU / 14.0
+				var radius := 6.0 if far else 0.35
+				return Vector3(cos(turn) * radius, sin(turn) * radius, side * (120.0 if far else 1.0))
+			for c in [[k, false], [k, true], [k + 1, false], [k + 1, false], [k, true], [k + 1, true]]:
+				tool_.set_color(Color(1.0, 0.91, 0.68, 0.0 if c[1] else 0.055))
+				tool_.add_vertex(ring.call(c[0], c[1]))
+	var item := MeshInstance3D.new()
+	item.mesh = tool_.commit()
+	item.material_override = material
+	item.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	beam.add_child(item)
+	beam.visible = false
+	add_child(beam)
+	return beam
+
+
+## Calhaus na rebentação, fragas no sopé das falésias, os rochedos e o arco de mar.
+func _shores() -> void:
+	var pier: Vector2 = _spot(terrain.meta.pier[0])
+	var surf := {}
+	var crags := [[], []]
+	var reach: float = terrain.half - 8.0
+	var count := int(2.0 * reach / 4.0)
+	for j in count:
+		for i in count:
+			var n := j * count + i
+			var x := -reach + i * 4.0 + 3.0 * (fposmod(n * 0.6180339, 1.0) - 0.5)
+			var z := -reach + j * 4.0 + 3.0 * (fposmod(n * 0.7548776, 1.0) - 0.5)
+			var h: float = terrain.height(x, z)
+			if h < -0.6 or h > 3.5 or (absf(x - pier.x) < 16.0 and z > pier.y - 8.0 and z < pier.y + 70.0):
+				continue
+			var up: float = terrain.normal(x, z, 2.0).y
+			var pick := fposmod(n * 0.5698403, 1.0)
+			# Falésia: mais calhaus e fragas. Praia: um calhau de longe a longe.
+			var cliff := up < 0.86
+			if h > 0.4 and h < 3.5 and up < 0.66 and pick < 0.5 and not _boulders.is_empty():
+				var span := 1.6 + 2.6 * fposmod(n * 0.3819661, 1.0)
+				crags[n % 2].append(_crag(n % 2, Vector3(x, h, z), span, 1.0 + pick, n * 2.4))
+			elif h < 0.8 and pick < (0.55 if cliff else 0.035) and not _boulders.is_empty():
+				var kind := n % 2
+				var box: AABB = _boulders[kind][1].get_aabb()
+				var wide := 0.5 + 2.6 * pow(fposmod(n * 0.3819661, 1.0), 2.4) * (1.0 if cliff else 0.4)
+				var scale_ := wide / maxf(box.size.x, box.size.z)
+				surf.get_or_add(kind, []).append(Transform3D(Basis(Vector3.UP, n * 2.4).scaled(Vector3.ONE * scale_),
+					Vector3(x, h - (0.28 * box.size.y + box.position.y) * scale_, z)))
+	for kind in surf:
+		_batch([_boulders[kind][1], _boulders[kind][2], _boulders[kind][2]], surf[kind], [0.0, 55.0, 420.0, 9999.0], true, Callable(), false, 64.0)
+	for k in 2:
+		if not crags[k].is_empty():
+			_batch([_boulders[k][1], _boulders[k][2]], crags[k], [0.0, 110.0, 1600.0], true, Callable(), false, 96.0)
+	var material := StandardMaterial3D.new()
+	material.vertex_color_use_as_albedo = true
+	material.vertex_color_is_srgb = true
+	material.roughness = 0.95
+	material.metallic_specular = 0.1
+	var a := _spot(terrain.meta.arch[0])
+	var b := _spot(terrain.meta.arch[1])
+	var tones := [Color(look.strata[0] as String), Color(look.strata[0] as String).lerp(Color(look.strata[1] as String), 0.6), Color(look.strata[1] as String)]
+	# Rochedos e pilares do arco: fragas talhadas à volta do cone liso do relevo.
+	var peaks := []
+	for stack in terrain.meta.stacks:
+		peaks.append([_spot(stack), stack[2] / 1000.0])
+	for pillar in terrain.meta.arch:
+		peaks.append([_spot(pillar), 8.0])
+	for k in peaks.size():
+		var rock := MeshInstance3D.new()
+		rock.mesh = _stack(peaks[k][0], peaks[k][1], k, tones)
+		rock.material_override = material
+		add_child(rock)
+	var arch := MeshInstance3D.new()
+	arch.mesh = _span(a.distance_to(b) / 2.0, 9.0, 3.6, 1.3, tones)
+	arch.material_override = material
+	# O vão fica a mais de 14 m da água a meio, por cima do mastro do veleiro.
+	arch.position = Vector3((a.x + b.x) / 2.0, 20.0, (a.y + b.y) / 2.0)
+	arch.rotation.y = -(b - a).angle()
+	add_child(arch)
+
+
+## Malha de um rochedo: segue o cone do relevo com meio a três metros de folga, em gomos e degraus.
+func _stack(centre: Vector2, radius: float, seed_: int, tones: Array) -> ArrayMesh:
+	const AROUND := 22
+	const LEVELS := 9
+	var top := 0.0
+	for i in 25:
+		var p := centre + Vector2(i % 5 - 2, i / 5 - 2) * 1.5
+		top = maxf(top, terrain.height(p.x, p.y))
+	var rows := []
+	for j in LEVELS + 1:
+		var y := -2.0 if j == 0 else top * pow(float(j - 1) / (LEVELS - 1), 0.9)
+		var row := PackedVector3Array()
+		for k in AROUND:
+			var way := Vector2.from_angle(k * TAU / AROUND)
+			var r := 0.6
+			while r < radius * 1.6 and terrain.height(centre.x + way.x * (r + 0.5), centre.y + way.y * (r + 0.5)) > y - 0.3:
+				r += 0.5
+			# Os gomos repetem-se em altura; os degraus variam de anel para anel.
+			var flute := fposmod((k + seed_ * 3) * 0.618034, 1.0)
+			var ledge := fposmod((k / 2 + j / 2 * 5 + seed_) * 0.754878, 1.0)
+			r += 0.5 + 1.5 * flute * flute + 0.9 * ledge
+			var lift := 0.0 if j == 0 else 1.4 * (fposmod((k * 7 + j * 3 + seed_) * 0.569840, 1.0) - 0.5)
+			row.append(Vector3(centre.x + way.x * r, y + lift + (1.2 * flute if j == LEVELS else 0.0), centre.y + way.y * r))
+		rows.append(row)
+	var tool_ := SurfaceTool.new()
+	tool_.begin(Mesh.PRIMITIVE_TRIANGLES)
+	tool_.set_smooth_group(-1)
+	var moss := Color(look.moss as String)
+	for j in LEVELS:
+		for k in AROUND:
+			var n := (k + 1) % AROUND
+			var shade := fposmod((k * 5 + j * 11 + seed_) * 0.381966, 1.0)
+			var tone: Color = (tones[0] as Color).lerp(tones[1 + (j + seed_) % 2], shade * 0.8)
+			tool_.set_color(tone)
+			for v in [rows[j][k], rows[j][n], rows[j + 1][k], rows[j][n], rows[j + 1][n], rows[j + 1][k]]:
+				tool_.add_vertex(v)
+	var crown := Vector3(centre.x, top + 1.6, centre.y)
+	for k in AROUND:
+		tool_.set_color(moss.lerp(tones[1], fposmod(k * 0.618034, 1.0) * 0.6))
+		for v in [rows[LEVELS][k], rows[LEVELS][(k + 1) % AROUND], crown]:
+			tool_.add_vertex(v)
+	tool_.generate_normals()
+	return tool_.commit()
+
+
+## Uma fraga com `span` metros de largura, esticada em altura, com o topo pouco acima do ponto dado.
+func _crag(kind: int, at: Vector3, span: float, stretch: float, turn: float) -> Transform3D:
+	var box: AABB = _boulders[kind][1].get_aabb()
+	var wide := span / maxf(box.size.x, box.size.z)
+	var high := wide * stretch
+	at.y -= (box.position.y + 0.6 * box.size.y) * high
+	return Transform3D(Basis(Vector3.UP, turn) * Basis.from_scale(Vector3(wide, high, wide)), at)
+
+
+## Urze, erva e hortênsias das ilhas, com os modelos da costa. Não têm colisão.
+func _island_scrub() -> void:
+	var source := _model(SCRUB)
+	if source == null:
+		return
+	var meshes := {}
+	for item in source.find_children("*", "MeshInstance3D", true, false):
+		meshes[String(item.name)] = item.mesh
+		for i in item.mesh.get_surface_count():
+			var material := item.mesh.surface_get_material(i) as BaseMaterial3D
+			if material:
+				material.cull_mode = BaseMaterial3D.CULL_DISABLED
+				material.roughness = 0.95
+				material.metallic_specular = 0.1
+				material.albedo_color = material.albedo_color.lerp(Color("3a5220"), 0.55)
+	source.free()
+	var bushes := {}
+	var tufts := []
+	var flowers := []
+	var village := _spot(terrain.meta.chapel)
+	var reach: float = terrain.half - 8.0
+	var count := int(2.0 * reach / 3.4)
+	for j in count:
+		for i in count:
+			var n := j * count + i
+			var x := -reach + i * 3.4 + 2.6 * (fposmod(n * 0.6180339, 1.0) - 0.5)
+			var z := -reach + j * 3.4 + 2.6 * (fposmod(n * 0.7548776, 1.0) - 0.5)
+			var h: float = terrain.height(x, z)
+			if h < 0.9 or h > 150.0:
+				continue
+			var road := _channel(x, z, 1, 1.0) * 16.0
+			if road < 3.2 or _on_pad(x, z) or terrain.normal(x, z, 1.5).y < 0.6:
+				continue
+			var pick := fposmod(n * 0.5698403, 1.0)
+			var cover := _scrub_at(x, z)
+			var near_village := Vector2(x, z).distance_to(village) < 100.0
+			var turn := Basis(Vector3.UP, n * 3.7)
+			var at := Vector3(x, h - 0.04, z)
+			# Sebes de hortênsias ao longo das ruas, fora das paredes das casas.
+			if near_village and road < 5.0 and pick < 0.4:
+				var size := 0.6 + 0.4 * pick
+				bushes.get_or_add("bush%d" % (n % 3), []).append(Transform3D(turn.scaled(Vector3.ONE * size), at))
+				for k in 5:
+					var a := k * 2.4 + n
+					flowers.append(Transform3D(Basis.from_scale(Vector3.ONE * (0.55 + 0.35 * fposmod(k * 0.618, 1.0))),
+						at + Vector3(cos(a) * 0.55 * size, (0.55 + 0.22 * fposmod(k * 0.382, 1.0)) * size, sin(a) * 0.55 * size)))
+			elif cover > 0.45 and pick < 0.42 and not near_village:
+				bushes.get_or_add("bush%d" % (n % 3), []).append(Transform3D(turn.scaled(Vector3.ONE * (0.5 + 1.5 * pick)), at))
+			elif pick < (0.2 if cover < 0.45 else 0.5):
+				tufts.append(Transform3D(turn.scaled(Vector3.ONE * (0.55 + 0.9 * fposmod(n * 0.382, 1.0))), at))
+	for kind in bushes:
+		if meshes.has(kind):
+			_batch([meshes[kind], meshes[kind + "_low"]], bushes[kind], [0.0, 28.0, 190.0], false, Callable(), true, 64.0)
+	if meshes.has("tuft"):
+		_batch([meshes.tuft], tufts, [0.0, 70.0], false)
+	var head := SphereMesh.new()
+	head.radius = 0.13
+	head.height = 0.2
+	head.radial_segments = 6
+	head.rings = 3
+	head.material = _flat(Color("7d8fbe"), 0.9)
+	_batch([head], flowers, [0.0, 55.0], false)

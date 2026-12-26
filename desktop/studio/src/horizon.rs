@@ -189,10 +189,10 @@ fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// `(m25/|m26/|m27/|m28/)?[0-9A-Za-z-]{1,120}.jsonl`, the name not starting with a hyphen. No
+/// `(m25/|m26/|m27/|m28/|m29/|m31/)?[0-9A-Za-z-]{1,120}.jsonl`, the name not starting with a hyphen. No
 /// other separator and no dot but the extension's, so no `..`.
 fn valid_recording(id: &str) -> bool {
-    let name = ["m25/", "m26/", "m27/", "m28/"]
+    let name = ["m25/", "m26/", "m27/", "m28/", "m29/", "m31/"]
         .iter()
         .find_map(|shelf| id.strip_prefix(shelf))
         .unwrap_or(id);
@@ -749,6 +749,8 @@ mod tests {
             "m25/2026-01-01T00-00-00.jsonl",
             "m26/x.jsonl",
             "m28/x.jsonl",
+            "m29/x.jsonl",
+            "m31/x.jsonl",
         ] {
             assert!(valid_recording(good), "{good}");
         }
@@ -762,7 +764,7 @@ mod tests {
             "m25/../a.jsonl",
             "m24/a.jsonl",
             "m25/m26/a.jsonl",
-            "m29/a.jsonl",
+            "m32/a.jsonl",
             "m28/m28/a.jsonl",
             "a/b.jsonl",
             "a\\b.jsonl",

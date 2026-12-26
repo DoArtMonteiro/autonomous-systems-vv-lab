@@ -6,6 +6,8 @@ const Catalogue := preload("res://scripts/m28_catalogue.gd")
 const NEXT := Color("9fd8c4")
 const LATER := Color("f4efe6")
 const GATE := 3.6
+## Meia largura de uma porta de boias.
+const SEA_GATE := 13.0
 
 var kind := ""
 var targets: Array[Vector2] = []
@@ -13,23 +15,28 @@ var targets: Array[Vector2] = []
 var reached := PackedInt32Array()
 var begun := -1
 var _tick := 0.1
+var _sea := false
 var _seen := 0
 var _shown := -1
 var _marks: Array[Node3D] = []
 var _materials: Array[StandardMaterial3D] = []
 
 
-func build(terrain, scenario: Dictionary, tick: float) -> void:
+## `sea`: os objetivos ficam na água, entre boias.
+func build(terrain, scenario: Dictionary, tick: float, sea := false) -> void:
 	kind = scenario.id
 	_tick = tick
+	_sea = sea
 	var key: String = {"circuit": "gates", "summit": "summit", "survey": "survey"}.get(kind, "")
 	var points: Dictionary = Catalogue.points(terrain.meta.name)
+	if sea:
+		key = {"gates": "sea_gates", "survey": "sea_survey"}.get(key, "")
 	if key.is_empty() or not points.has(key):
 		return
 	targets.assign(points[key])
 	for i in targets.size():
-		var before: Vector2 = targets[i - 1] if i > 0 else Vector2(terrain.meta.start[0], -terrain.meta.start[1]) / 1000.0
-		var mark := _gate(terrain, targets[i], before) if kind == "circuit" else _beacon(terrain, targets[i])
+		var before: Vector2 = targets[i - 1] if i > 0 else points.moor if sea else Vector2(terrain.meta.start[0], -terrain.meta.start[1]) / 1000.0
+		var mark := _buoys(targets[i], before) if sea and kind == "circuit" else _gate(terrain, targets[i], before) if kind == "circuit" else _beacon(terrain, targets[i])
 		add_child(mark)
 		_marks.append(mark)
 
@@ -58,7 +65,9 @@ func _moved(frame: Dictionary) -> bool:
 func _holds(frame: Dictionary, target: Vector2) -> bool:
 	var gap := target.distance_to(Vector2(frame.x, frame.z))
 	if kind == "survey":
-		return gap < 12.0 and frame.phase == "landed"
+		return gap < (40.0 if _sea else 12.0) and frame.phase == "landed"
+	if _sea:
+		return gap < SEA_GATE + 2.0
 	return gap < (GATE + 0.9 if kind == "circuit" else 6.5)
 
 
@@ -152,10 +161,31 @@ func _gate(terrain, at: Vector2, before: Vector2) -> Node3D:
 	return gate
 
 
+## Duas boias altas com faixa iluminada: bombordo a vermelho e estibordo a verde para quem chega.
+func _buoys(at: Vector2, before: Vector2) -> Node3D:
+	var gate := Node3D.new()
+	var across := (at - before).normalized().orthogonal() * SEA_GATE
+	var glow := _glow()
+	for side in [-1.0, 1.0]:
+		var p: Vector2 = at + across * side
+		var foot := Vector3(p.x, 0.0, p.y)
+		var paint := StandardMaterial3D.new()
+		paint.albedo_color = Color("b8231c") if side > 0.0 else Color("1c7a43")
+		paint.roughness = 0.45
+		var drum := _pole(0.95, 1.2, paint, foot - Vector3.UP * 0.55)
+		(drum.mesh as CylinderMesh).radial_segments = 28
+		gate.add_child(drum)
+		var cone := _pole(0.62, 2.1, paint, foot + Vector3.UP * 0.65)
+		(cone.mesh as CylinderMesh).top_radius = 0.16
+		gate.add_child(cone)
+		gate.add_child(_pole(0.22, 0.75, glow, foot + Vector3.UP * 2.75))
+	return gate
+
+
 ## Coluna de luz fina sobre um ponto, visível de longe.
 func _beacon(terrain, at: Vector2) -> Node3D:
 	var mark := Node3D.new()
-	var foot := Vector3(at.x, terrain.height(at.x, at.y), at.y)
+	var foot := Vector3(at.x, 0.0 if _sea else terrain.height(at.x, at.y), at.y)
 	var glow := _glow()
 	if kind == "summit":
 		mark.add_child(_pole(0.05, 4.0, glow, foot - Vector3.UP * 0.2))

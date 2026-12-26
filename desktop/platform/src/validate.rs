@@ -5,8 +5,8 @@
 
 use std::collections::BTreeMap;
 
-use crate::contract::{DomainCatalog, DomainManifest, REQUEST_SCHEMA, RunRequest};
-use crate::seeds::check_seed;
+use crate::contract::{DomainCatalog, DomainManifest, REQUEST_SCHEMA, RunRequest, SeedPolicy};
+use crate::seeds::{check_range, check_seed};
 
 const MAX_PARAMETERS: usize = 64;
 
@@ -23,13 +23,33 @@ pub fn normalise(
     catalog: &DomainCatalog,
     request: &RunRequest,
 ) -> Result<RunRequest, String> {
+    normalise_with(manifest, catalog, request, check_seed)
+}
+
+/// The same rules for a request that is only going to be saved: the seed is held to the domain's
+/// range and protected ranges, not to the stream authorisation. Nothing that runs may use this, so
+/// it stays inside the platform and no host can reach it.
+pub(crate) fn normalise_for_saving(
+    manifest: &DomainManifest,
+    catalog: &DomainCatalog,
+    request: &RunRequest,
+) -> Result<RunRequest, String> {
+    normalise_with(manifest, catalog, request, check_range)
+}
+
+fn normalise_with(
+    manifest: &DomainManifest,
+    catalog: &DomainCatalog,
+    request: &RunRequest,
+    seed_guard: fn(&SeedPolicy, u64) -> Result<(), String>,
+) -> Result<RunRequest, String> {
     if request.schema != REQUEST_SCHEMA {
         return Err(format!("schema must be {REQUEST_SCHEMA}"));
     }
     if request.domain != manifest.id {
         return Err(format!("domain must be {}", manifest.id));
     }
-    check_seed(&manifest.seeds, request.seed)?;
+    seed_guard(&manifest.seeds, request.seed)?;
     let scenario = catalog
         .scenarios
         .iter()

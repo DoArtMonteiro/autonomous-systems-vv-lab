@@ -5,6 +5,7 @@ e `--check` compara o ficheiro registado. Coordenadas em milímetros, x a este e
 """
 import argparse
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 import json
 import math
 from pathlib import Path
@@ -18,7 +19,7 @@ import worlds  # noqa: E402
 
 FOLDER = Path(__file__).resolve().parents[3] / "desktop/cinematic/terrain/m28"
 OUTPUT = FOLDER / "points.json"
-NAMES = ["sal", "colinas", "desfiladeiro", "lua", "tita", "vulcao", "gelo", "costa", "serra", "noctis", "karst"]
+NAMES = ["sal", "colinas", "desfiladeiro", "lua", "tita", "vulcao", "gelo", "costa", "serra", "noctis", "karst", "ilhas"]
 # Nos mundos grandes o cume fica a menos disto do centro, para um veículo de rodas lá chegar a tempo.
 NEAR = 230.0
 CELL = 2.0
@@ -27,6 +28,21 @@ STEEPEST = 0.36
 HOLD = 0.62
 CLEARANCE = 2.0
 MARGIN = 6.0
+# Barcos: a água ligada à amarração mede-se a esta distância das margens e das pedras.
+SEA_CLEARANCE = 6.0
+# Mundos com água navegável e a distância à margem exigida na amarração.
+NAVIGABLE = {"serra": 25.0, "karst": 12.0, "ilhas": 25.0}
+GATE_SHORE = 12.0
+# Percurso no arquipélago: saída da enseada, farol, mar aberto e regresso. Cada troço é em linha reta.
+ILHAS_SEA_GATES = ((150.0, -322.0), (392.0, -392.0), (262.0, -568.0), (-178.0, -560.0), (-262.0, -372.0), (-6.0, -338.0))
+ILHAS_SEA_SURVEY = ((-24.0, -482.0), (-396.0, 44.0), (338.0, 392.0))
+# Levantamento em terra: três locais planos da ilha principal. Cada troço, a contar da origem, tem menos de
+# LEG metros, para os aparelhos de curto alcance, e os rovers chegam lá por terra.
+ILHAS_SURVEY = ((234.0, -148.0), (-12.0, -180.0), (-216.0, -44.0))
+LEG = 380.0
+# Última porta do arquipélago, já na estrada do cume: parte a subida em dois troços, para o rover mais lento
+# cumprir cada um dentro do prazo do motor.
+ILHAS_CLIMB = (103.0, 74.0)
 
 
 class World:
@@ -46,6 +62,8 @@ class World:
         # O ficheiro da base costeira é anterior ao campo `water` e as gravações ligam-se aos seus bytes.
         self.sea = shoreline(self) if "launch" in self.meta else []
         self.water += self.sea
+        # No arquipélago a água é tudo o que fica abaixo de zero, sem cápsulas.
+        self.ocean = bool(self.meta.get("sea"))
 
     def height(self, x, y):
         """Altura com a diagonal do motor, para vetores de pontos."""
@@ -83,6 +101,8 @@ def reachable(world):
     free = slope <= steepest
     if world.water:
         free &= worlds.capsule_gap(x, y, world.water) > CLEARANCE
+    if world.ocean:
+        free &= z > 0.4
     for sx, sy, radius in world.stones:
         keep = radius + CLEARANCE
         cols = np.flatnonzero(np.abs(axis - sx) < keep)
@@ -180,6 +200,141 @@ def flat_sites(world):
     return chosen[1:]
 
 
+def offshore(world, radius):
+    """Função que diz se cada ponto está na água a pelo menos `radius` metros da margem e das pedras."""
+    stones = world.stones
+    if world.ocean:
+        # Dilatação da terra por um disco, com a transformada de Fourier, na grelha do motor.
+        reach = int(radius / world.step) + 1
+        v, u = np.mgrid[-reach:reach + 1, -reach:reach + 1] * world.step
+        shape = [world.size + 2 * reach] * 2
+        near = np.fft.irfft2(np.fft.rfft2(world.heights >= 0, shape) * np.fft.rfft2(np.hypot(u, v) <= radius, shape), shape)
+        wet = near[reach:-reach, reach:-reach] < 0.5
+
+        def shore(x, y):
+            i = np.clip(np.rint((x + world.half) / world.step), 0, world.size - 1).astype(int)
+            j = np.clip(np.rint((y + world.half) / world.step), 0, world.size - 1).astype(int)
+            return wet[j, i]
+    else:
+        def shore(x, y):
+            return worlds.capsule_gap(x, y, world.water) <= -radius
+
+    def test(x, y):
+        x, y = np.asarray(x, float), np.asarray(y, float)
+        ok = shore(x, y) & (np.maximum(np.abs(x), np.abs(y)) <= world.limit - MARGIN)
+        for sx, sy, stone in stones:
+            if ok.ndim == 0:
+                ok = ok & (np.hypot(x - sx, y - sy) >= stone + radius)
+                continue
+            box = (np.abs(x - sx) < stone + radius) & (np.abs(y - sy) < stone + radius)
+            ok[box] &= np.hypot(x[box] - sx, y[box] - sy) >= stone + radius
+        return ok
+
+    return test
+
+
+def connected(world, at):
+    """Água ligada a `at` com a folga dos barcos: teste de pertença por ponto."""
+    reach = int((world.limit - MARGIN) / CELL)
+    axis = np.arange(-reach, reach + 1) * CELL
+    free = offshore(world, SEA_CLEARANCE)(*np.meshgrid(axis, axis)).tolist()
+    index = lambda v: int(np.clip(round(v / CELL) + reach, 0, 2 * reach))
+    size = len(axis)
+    seen = np.zeros((size, size), bool)
+    j, i = index(at[1]), index(at[0])
+    seen[j, i] = free[j][i]
+    queue = deque([(j, i)] if free[j][i] else [])
+    while queue:
+        j, i = queue.popleft()
+        for a, b in ((j - 1, i), (j + 1, i), (j, i - 1), (j, i + 1)):
+            if 0 <= a < size and 0 <= b < size and not seen[a, b] and free[a][b]:
+                seen[a, b] = True
+                queue.append((a, b))
+    return lambda p: bool(seen[index(p[1]), index(p[0])])
+
+
+def run_length(test, start, degrees, most=1200.0):
+    """Comprimento da reta navegável desde `start` no rumo dado, em passos de dois metros."""
+    a = math.radians(degrees)
+    d = np.arange(0.0, most, 2.0)
+    ok = test(start[0] + d * math.sin(a), start[1] + d * math.cos(a))
+    return float(d[-1] if ok.all() else max(d[np.argmin(ok)] - 2.0, 0.0))
+
+
+def mooring(world, name):
+    """Amarração com rumo, seis portas em circuito e, no arquipélago, três locais de água."""
+    keep, gate = offshore(world, NAVIGABLE[name]), offshore(world, GATE_SHORE)
+    broad = offshore(world, SEA_CLEARANCE)
+    survey = ()
+    if name == "ilhas":
+        start, gates, survey = (112.0, -140.0), ILHAS_SEA_GATES, ILHAS_SEA_SURVEY
+        heading = max(range(150, 211), key=lambda h: (run_length(gate, start, h), -abs(h - 170)))
+    elif name == "karst":
+        # Rio a norte do vau: a reta mais comprida que sai de um ponto do eixo.
+        line = [(float(worlds.karst_x(y)), float(y)) for y in np.arange(40.0, 700.0, 4.0)]
+        best = max(((run_length(broad, p, h), -i, h) for i, p in enumerate(line) for h in
+                    (math.degrees(math.atan2(worlds.karst_x(p[1] + 40 * s) - p[0], 40 * s)) % 360 for s in (1, -1))
+                    if bool(keep(*p))), key=lambda item: item[:2])
+        start, heading = line[-best[1]], best[2]
+        onward = 1 if math.cos(math.radians(heading)) > 0 else -1
+        ys = [start[1] + onward * 55.0 * k for k in (1, 3, 5, 6, 4, 2)]
+        if max(ys) > 720 or min(ys) < 40:
+            ys = [start[1] - onward * 55.0 * k for k in (1, 3, 5, 6, 4, 2)]
+        # Sobre os troços retos que o motor conhece, onde o rio tem exatamente a meia largura.
+        gates = []
+        for y in ys:
+            ax, ay, bx, by, _ = next(c for c in world.water if c[4] == 13.0 and min(c[1], c[3]) <= y <= max(c[1], c[3]))
+            gates.append((ax + (bx - ax) * (y - ay) / (by - ay), y))
+    else:
+        # Lago: o eixo principal da zona larga, com as portas numa elipse por dentro dela.
+        axis_x, axis_y = np.arange(-420.0, 100.0, 3.0), np.arange(-590.0, -230.0, 3.0)
+        x, y = np.meshgrid(axis_x, axis_y)
+        inside = offshore(world, NAVIGABLE[name] + 1.0)(x, y)
+        cloud = np.stack((x[inside], y[inside]), axis=1)
+        centre = cloud.mean(axis=0)
+        major = np.linalg.eigh(np.cov((cloud - centre).T))[1][:, 1]
+        along = (cloud - centre) @ major
+        start = tuple(float(v) for v in cloud[np.argmin(along)])
+        heading = max(range(0, 360, 2), key=lambda h: run_length(keep, start, h))
+        gates = []
+        for k in range(6):
+            a = k * math.pi / 3 + math.atan2(major[1], major[0])
+            out = run_length(gate, centre, math.degrees(math.atan2(math.cos(a), math.sin(a))) % 360)
+            gates.append((float(centre[0] + 0.82 * out * math.cos(a)), float(centre[1] + 0.82 * out * math.sin(a))))
+    mm = lambda p: [round(p[0] * 1000), round(p[1] * 1000)]
+    reaches = connected(world, start)
+    wrong = [p for p in gates if not bool(gate(*p)) or not reaches(p)]
+    wrong += [p for p in survey if not bool(gate(*p)) or not reaches(p)]
+    if not bool(keep(*start)) or wrong or len(gates) != 6:
+        raise ValueError(f"{name}: água sem folga ou sem ligação: amarração {start}, pontos {wrong}")
+    ahead = run_length(broad, start, heading)
+    info = f"amarração {mm(start)} rumo {heading:.0f}, reta {ahead:.0f} m, {len(gates)} portas de água ligadas"
+    out = {"moor": [*mm(start), round(heading * 1000) % 360000], "sea_gates": [mm(p) for p in gates]}
+    if survey:
+        out["sea_survey"] = [mm(p) for p in survey]
+    return info, out
+
+
+def island_sites(world, axis, seen):
+    """Os locais de ILHAS_SURVEY, confirmados: acessíveis por terra, planos, sem árvores e a troços curtos."""
+    turn = np.linspace(0.0, 2 * math.pi, 16, endpoint=False)
+    last = (0.0, 0.0)
+    for x, y in ILHAS_SURVEY:
+        here = float(world.height(x, y))
+        rise = max(float(np.abs(world.height(x + r * np.cos(turn), y + r * np.sin(turn)) - here).max()) / r for r in (3.0, 6.0, 9.0))
+        reached = bool(seen[np.argmin(np.abs(axis - y)), np.argmin(np.abs(axis - x))])
+        # A cena planta árvores onde a mata passa de 0,15: nenhuma a menos de 12 m.
+        near = np.arange(-12.0, 12.1, 1.5)
+        gx, gy = np.meshgrid(near + x, near + y)
+        wood = worlds.ilhas_wood(gx, gy, world.height(gx, gy), worlds.ilhas_coast(gx, gy)[0], worlds.ilhas_road_gap(gx, gy))
+        if wood[np.hypot(gx - x, gy - y) <= 12.0].max() >= 0.15:
+            raise ValueError(f"ilhas: local ({x}, {y}) com árvores")
+        if not reached or rise >= math.tan(math.radians(5.0)) or math.dist(last, (x, y)) > LEG:
+            raise ValueError(f"ilhas: local ({x}, {y}) recusado: acessível {reached}, declive {rise:.2f}")
+        last = (x, y)
+    return list(ILHAS_SURVEY)
+
+
 def points(name):
     world = World(name)
     axis, z, slope, seen = reachable(world)
@@ -192,8 +347,19 @@ def points(name):
     info = (f"{name}: {int(seen.sum())} células acessíveis, {100 * seen.mean():.0f}%, "
             f"destino acessível {bool(seen[np.argmin(np.abs(axis - goal[1])), np.argmin(np.abs(axis - goal[0]))])}")
     sea = {"water": [[round(float(v) * 1000) for v in capsule] for capsule in world.sea]} if world.sea else {}
-    return info, sea | {"gates": [mm(p) for p in gates(world, axis, slope, seen)],
-                  "summit": mm((float(axis[i]), float(axis[j]))), "survey": [mm(p) for p in flat_sites(world)]}
+    course = gates(world, axis, slope, seen)
+    if name == "ilhas":
+        x, y = ILHAS_CLIMB
+        if not seen[np.argmin(np.abs(axis - y)), np.argmin(np.abs(axis - x))] or any(math.hypot(x - sx, y - sy) < r + 4.0 for sx, sy, r in world.stones):
+            raise ValueError("ilhas: a porta da subida não está acessível")
+        course[-1] = ILHAS_CLIMB
+    survey = island_sites(world, axis, seen) if world.ocean else flat_sites(world)
+    found = sea | {"gates": [mm(p) for p in course],
+                   "summit": mm((float(axis[i]), float(axis[j]))), "survey": [mm(p) for p in survey]}
+    if name in NAVIGABLE:
+        more, water = mooring(world, name)
+        info, found = f"{info}; {more}", found | water
+    return info, found
 
 
 def main():
@@ -202,9 +368,10 @@ def main():
     args = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
     result = {}
-    for name in NAMES:
-        info, result[name] = points(name)
-        print(info)
+    with ThreadPoolExecutor(6) as pool:
+        for name, (info, found) in zip(NAMES, pool.map(points, NAMES)):
+            result[name] = found
+            print(info)
     text = json.dumps(result, separators=(",", ":")) + "\n"
     if args.check:
         same = OUTPUT.read_text("ascii") == text

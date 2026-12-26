@@ -114,7 +114,7 @@
 
 /* Ready-made sessions. */
 .play-sec-picks { padding: 12px 18px 0; }
-.play-picks { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; }
+.play-picks { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
 .pick { display: grid; grid-template-columns: 68px minmax(0, 1fr); gap: 10px; align-items: center; padding: 6px 10px 6px 6px; text-align: left; background: var(--bg-1); border: 1px solid var(--rule); border-radius: 7px; cursor: pointer; color: var(--fg-1); }
 .pick:hover { border-color: var(--fg-3); }
 .pick[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-wash); }
@@ -219,11 +219,12 @@
   .play-hero { flex-basis: 190px; min-height: 190px; }
   .play-sec-picks { padding-top: 6px; }
   .play-sec-picks .pane-title, .pick-pic, .pick-text span { display: none; }
-  .play-picks { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
-  .pick { display: block; padding: 4px 10px; text-align: center; }
+  /* Uma só linha, que corre para o lado quando não cabem todas. */
+  .play-picks { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(max-content, 1fr); overflow-x: auto; scrollbar-width: thin; }
+  .pick { display: block; padding: 4px 8px; text-align: center; white-space: nowrap; }
 }
 @media (max-height: 720px) {
-  .play-hero { height: 150px; flex-basis: 150px; min-height: 150px; }
+  .play-hero { height: 138px; flex-basis: 138px; min-height: 138px; }
   .hero-text { padding-block: 8px; gap: 2px; }
   .play-setup { padding: 8px 18px 10px; gap: 6px 20px; }
   .play-sec { gap: 4px; }

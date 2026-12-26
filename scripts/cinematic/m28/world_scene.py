@@ -130,6 +130,16 @@ def mask(name, x, y, step):
         return smooth(-0.04, 0.3, fbm(x, y, 63, 3, 1080))
     if name == "noctis":
         return smooth(0.0, 0.3, fbm(x, y, 84, 3, 1090))
+    if name == "ilhas":
+        # Mato de urze em manchas nas encostas e, no baixio, talhões separados por sebes escuras.
+        clumps = smooth(0.0, 0.24, fbm(x + 12 * fbm(x, y, 40, 2, 1351), y, 31, 4, 1352))
+        u, v = x * 0.90 + y * 0.44, y * 0.90 - x * 0.44
+        u, v = u + 16 * fbm(x, y, 60, 3, 1353), v + 16 * fbm(x, y, 60, 3, 1354)
+        edge = np.minimum((0.5 - np.abs((u / 34) % 1.0 - 0.5)) * 34, (0.5 - np.abs((v / 46) % 1.0 - 0.5)) * 46)
+        farm = smooth(230, 130, np.hypot(x - 20, (y + 90) * 1.25))
+        # As sebes têm falhas, para os talhões não desenharem uma quadrícula.
+        hedge = smooth(2.6, 0.9, edge) * farm * smooth(-0.12, 0.08, fbm(x, y, 29, 2, 1355))
+        return np.maximum(clumps * (1 - 0.85 * farm), 0.9 * hedge)
     if name == "karst":
         # Arrozais em manta de retalhos: cada campo com o seu verde e os muretes sem tinta.
         share, _ = worlds.karst_fields(x, y)
@@ -142,6 +152,11 @@ def mask(name, x, y, step):
 
 def features(name, x, y):
     """Água, estrada e floresta dos vales: 0,5 é a margem; cada unidade vale dezasseis metros."""
+    if name == "ilhas":
+        # Sem cápsulas: o canal da água fica sempre em seco, para o chão não pintar lagos.
+        z, coast, _ = worlds.ilhas_base(x, y)
+        road = worlds.ilhas_road_gap(x, y)
+        return np.stack((np.ones(x.shape), np.clip(road / 16, 0, 1), worlds.ilhas_wood(x, y, z, coast, road)), axis=-1)
     if name == "karst":
         water = worlds.capsule_gap(x, y, worlds.KARST_WATER)
         return np.stack((np.clip(0.5 + water / 16, 0, 1), np.clip(worlds.karst_road_gap(x, y) / 16, 0, 1),
@@ -201,16 +216,20 @@ def build(name):
         return byte(mask(name, x, y, 2 * gap))
 
     def fields(reach, size, gap):
+        if name == "ilhas" and reach > 2000:
+            return None
         axis = np.arange(size) * gap - reach
         return blob(np.rint(features(name, *np.meshgrid(axis, axis)) * 255).astype("u1"))
 
     layers.append(dict(name="inner", size=n, step_mm=meta["step_mm"], tile=INNER_CELLS,
                        m=coarse(half, n, step), errors=errors(height, INNER_CELLS)))
-    if "water" in meta:
+    painted = "water" in meta or meta.get("sea")
+    if painted:
         layers[0]["f"] = fields(half, n, step)
 
     previous = (half, step, height, sand)
-    for label, gap, size, tile_m, blend in {"serra": OUTER_LARGE, "noctis": OUTER_LARGE, "karst": OUTER_LARGE, "costa": OUTER_COAST}.get(name, OUTER):
+    large = {"serra": OUTER_LARGE, "noctis": OUTER_LARGE, "karst": OUTER_LARGE, "ilhas": OUTER_LARGE, "costa": OUTER_COAST}
+    for label, gap, size, tile_m, blend in large.get(name, OUTER):
         reach = (size - 1) / 2 * gap
         axis = np.arange(size) * gap - reach
         x, y = np.meshgrid(axis, axis)
@@ -231,8 +250,9 @@ def build(name):
         layers.append(dict(name=label, size=size, step_mm=round(1000 * gap), tile=tile,
                            h=blob(np.rint(z / UNIT).clip(-32768, 32767).astype("<i2")),
                            s=byte(loose[::2, ::2]), m=coarse(reach, size, gap), errors=errors(z, tile)))
-        if "water" in meta:
-            layers[-1]["f"] = fields(reach, size, gap)
+        channels = fields(reach, size, gap) if painted else None
+        if channels:
+            layers[-1]["f"] = channels
         previous = (reach, gap, z, loose)
 
     offsets = np.cumsum([0] + [len(b) for b in blobs])

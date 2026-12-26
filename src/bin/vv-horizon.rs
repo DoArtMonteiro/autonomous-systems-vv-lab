@@ -3,6 +3,12 @@
 // A sessão só existe em Windows. Noutros sistemas os testes usam os modelos, não o arranque.
 #![cfg_attr(not(windows), allow(unused))]
 #[cfg(any(windows, test))]
+#[path = "vv_horizon/bike.rs"]
+mod bike;
+#[cfg(any(windows, test))]
+#[path = "vv_horizon/boats.rs"]
+mod boats;
+#[cfg(any(windows, test))]
 #[path = "vv_drive/fixed.rs"]
 mod fixed;
 #[cfg(any(windows, test))]
@@ -14,9 +20,15 @@ mod guidance;
 #[cfg(any(windows, test))]
 #[path = "vv_horizon/hover.rs"]
 mod hover;
+#[cfg(any(windows, test))]
+#[path = "vv_horizon/legs.rs"]
+mod legs;
 #[cfg(windows)]
 #[path = "vv_play/permit.rs"]
 mod permit;
+#[cfg(any(windows, test))]
+#[path = "vv_horizon/plane.rs"]
+mod plane;
 #[cfg(windows)]
 #[path = "vv_horizon/root.rs"]
 mod root;
@@ -27,8 +39,14 @@ mod route;
 #[path = "vv_drive/session.rs"]
 mod session;
 #[cfg(any(windows, test))]
+#[path = "vv_horizon/sky.rs"]
+mod sky;
+#[cfg(any(windows, test))]
 #[path = "vv_drive/terrain.rs"]
 mod terrain;
+#[cfg(any(windows, test))]
+#[path = "vv_horizon/tracks.rs"]
+mod tracks;
 #[cfg(any(windows, test))]
 #[path = "vv_horizon/vector.rs"]
 mod vector;
@@ -40,8 +58,29 @@ mod vehicle;
 mod wheels;
 
 #[cfg(test)]
+#[path = "vv_horizon/bush_tests.rs"]
+mod bush_tests;
+#[cfg(test)]
+#[path = "vv_horizon/fleet_tests.rs"]
+mod fleet_tests;
+#[cfg(test)]
+#[path = "vv_horizon/m32_tests.rs"]
+mod m32_tests;
+#[cfg(test)]
+#[path = "vv_horizon/plan_tests.rs"]
+mod plan_tests;
+#[cfg(test)]
+#[path = "vv_horizon/scene_tests.rs"]
+mod scene_tests;
+#[cfg(test)]
 #[path = "vv_horizon/tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "vv_horizon/trace_tests.rs"]
+mod trace_tests;
+#[cfg(test)]
+#[path = "vv_horizon/water_tests.rs"]
+mod water_tests;
 #[cfg(test)]
 #[path = "vv_horizon/wheels_tests.rs"]
 mod wheels_tests;
@@ -51,7 +90,7 @@ use std::io::{self, Write};
 #[cfg(windows)]
 const ROOT: &root::Root = &root::Root;
 #[cfg(windows)]
-const PROFILE: &str = "m29-v1";
+const PROFILE: &str = "m32-v1";
 #[cfg(windows)]
 const DEADLINE: std::time::Duration = std::time::Duration::from_secs(900);
 
@@ -76,7 +115,8 @@ worlds!(
     "costa",
     "serra",
     "noctis",
-    "karst"
+    "karst",
+    "ilhas"
 );
 
 #[cfg(any(windows, test))]
@@ -96,6 +136,8 @@ struct Setup {
     scenario: Option<flight::Scenario>,
     #[serde(default)]
     buggy: Option<wheels::Buggy>,
+    #[serde(default)]
+    plane: Option<plane::Plane>,
 }
 
 fn emit(value: &impl serde::Serialize) -> Result<(), &'static str> {
@@ -204,26 +246,33 @@ mod host {
         let data = world(&setup.world).ok_or("Unknown world.")?;
         fresh()?;
         emit(&serde_json::json!({"terrain": terrain::identity(data)}))?;
-        match (setup.craft, setup.scenario, setup.buggy) {
-            (None, None, None) => {
+        match (setup.craft, setup.scenario, setup.buggy, setup.plane) {
+            (None, None, None, None) => {
                 let mut session = session::Session::open(data, true)?;
                 let interval = Duration::from_millis(100);
                 serve(fresh, interval, session::MAX_TICKS, session.frame(), |c| {
                     session.advance(c)
                 })
             }
-            (None, None, Some(buggy)) => {
+            (None, None, Some(buggy), None) => {
                 let mut session = wheels::Buggies::open(data, buggy)?;
                 let interval = Duration::from_millis(50);
                 serve(fresh, interval, wheels::MAX_TICKS, session.frame(), |c| {
                     session.advance(c)
                 })
             }
-            (Some(craft), Some(scenario), None) => {
+            (Some(craft), Some(scenario), None, None) => {
                 let mut flight = flight::Flight::open(data, craft, scenario)?;
                 let interval = Duration::from_millis(50);
                 serve(fresh, interval, flight::MAX_TICKS, flight.frame(), |c| {
                     flight.advance(c)
+                })
+            }
+            (None, Some(scenario), None, Some(plane)) => {
+                let mut session = plane::Seaplane::open(data, plane, scenario)?;
+                let interval = Duration::from_millis(50);
+                serve(fresh, interval, flight::MAX_TICKS, session.frame(), |c| {
+                    session.advance(c)
                 })
             }
             _ => Err("Invalid choice."),

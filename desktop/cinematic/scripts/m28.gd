@@ -9,6 +9,10 @@ const FlightTimeline := preload("res://scripts/m28_flight_timeline.gd")
 const WheelsTimeline := preload("res://scripts/m28_wheels_timeline.gd")
 const Catalogue := preload("res://scripts/m28_catalogue.gd")
 const LIGHTS := ["day", "low", "night"]
+const BODIES := {"roaz": "boat", "garajau": "boat", "caranguejo": "walker", "pelicano": "floatplane", "cabra": "bike", "marmota": "snowcat", "cegonha": "bush"}
+## O guião de cada corpo dos veículos terrestres e os nomes das câmaras da roda e de bordo.
+const GROUND := {"boat": "m31_boat", "walker": "m31_walker", "bike": "m32_bike", "snowcat": "m32_snowcat"}
+const VIEWS := {"boat": ["Waterline", "Helm"], "walker": ["Legs", "Cabin"], "bike": ["Wheel", "Handlebars"], "snowcat": ["Track", "Cab"]}
 ## Encerra antes do limite de 900 s, que o motor aplica por si.
 const SESSION_US := 895000000
 const REPEAT := 30
@@ -34,6 +38,8 @@ var live := false
 var flying := false
 var rolling := false
 var vehicle := "rover"
+## O que se move: "", "boat", "walker", "floatplane", "bush", "bike" ou "snowcat". Muda palavras, instrumentos e destinos.
+var body := ""
 var scenario := {}
 var state := {}
 var cursor := 0.0
@@ -112,7 +118,8 @@ func _ready() -> void:
 		return
 	vehicle = chosen.vehicle
 	var engine: String = Catalogue.entry("vehicles", vehicle).engine
-	flying = engine in ["flight", "rotor", "winged", "airship"]
+	flying = engine in ["flight", "rotor", "winged", "airship", "plane"]
+	body = BODIES.get(vehicle, "")
 	rolling = engine == "wheels"
 	scenario = Catalogue.scenario(chosen.get("scenario"))
 	if not terrain.load_world(str(chosen.get("world"))):
@@ -120,6 +127,12 @@ func _ready() -> void:
 		get_tree().quit(4)
 		return
 	timeline = FlightTimeline.new() if flying else WheelsTimeline.new() if rolling else Timeline.new()
+	if flying:
+		timeline.floats = body == "floatplane"
+		timeline.taxis = body in ["floatplane", "bush"]
+		timeline.unpowered = vehicle in ["libelinha", "pelicano", "cegonha"]
+	elif rolling:
+		timeline.body = body
 	if not live and not timeline.open(path, terrain.sha):
 		printerr(timeline.problem)
 		get_tree().quit(5)
@@ -132,7 +145,7 @@ func _ready() -> void:
 		get_tree().quit(4)
 		return
 	add_child(course)
-	course.build(terrain, scenario, _tick)
+	course.build(terrain, scenario, _tick, afloat())
 	course.update(timeline.frames)
 	mission.host = self
 	add_child(mission)
@@ -154,6 +167,8 @@ func _ready() -> void:
 		mode = chosen.get("mode", "manual")
 		var spot: Dictionary = terrain.meta.sites[1 if scenario.id == "slope" else 0]
 		goal = Vector2(spot.x, -spot.y) / 1000.0 if flying else Vector2(terrain.meta.goal[0], -terrain.meta.goal[1]) / 1000.0
+		if afloat():
+			goal = _sea_goal()
 		if course.active():
 			goal = course.next()
 		# Em voo livre, o motor procura o ponto seguro mais próximo do clique e não o mais plano.
@@ -172,6 +187,24 @@ func _ready() -> void:
 		_start()
 
 
+## Barcos e hidroavião: destinos na água e partida do ancoradouro.
+func afloat() -> bool:
+	return body in ["boat", "floatplane"]
+
+
+## Destino de partida na água: a terceira porta de boias, como no motor. O salto do hidroavião vai à
+## primeira porta a mais de 380 m, e a descida acaba no ancoradouro.
+func _sea_goal() -> Vector2:
+	var points: Dictionary = Catalogue.points(terrain.meta.name)
+	if not flying:
+		return points.sea_gates[2]
+	if scenario.id == "hop":
+		for gate in points.sea_gates:
+			if gate.distance_to(points.moor) > 380.0:
+				return gate
+	return points.moor
+
+
 func _header(path: String) -> Dictionary:
 	if path.get_base_dir() not in Places.shelves() and not path.begins_with(root + "demo-"):
 		return {}
@@ -183,37 +216,54 @@ func _build_vehicle(engine: String) -> bool:
 		_tick = 0.05
 		_send_after = 34000
 	if flying:
-		var script: String = {"rotor": "m28_rotorcraft", "winged": "m28_winged", "airship": "m28_airship"}.get(engine, "m28_craft")
+		var script: String = {"rotor": "m28_rotorcraft", "winged": "m28_winged", "airship": "m28_airship", "plane": "m31_floatplane"}.get(engine, "m28_craft")
+		if vehicle == "libelinha":
+			script = "m31_helicopter"
+		if body == "bush":
+			script = "m32_bush"
 		craft = load("res://scripts/%s.gd" % script).new()
+		if body == "floatplane":
+			craft.world = world
 		add_child(craft)
 		if not craft.build(vehicle, terrain, world.look):
 			return false
 		camera = preload("res://scripts/m28_flight_camera.gd").new()
 		camera.spec = craft.spec
-		camera.wide = {"garca": 11.0, "dirigivel": 24.0, "gannet": 13.0}.get(vehicle, 0.0)
+		if craft.spec.has("seat"):
+			camera.views[2] = {"floatplane": "Floats", "bush": "Wheels"}.get(body, "Skids")
+			camera.views[3] = "Cockpit"
+		camera.wide = {"garca": 11.0, "dirigivel": 24.0, "gannet": 13.0, "libelinha": 10.6, "pelicano": 14.6, "cegonha": 10.85}.get(vehicle, 0.0)
 		camera.sun = world.sun.global_basis.z
 		camera.reset()
 		camera.yaw = 0.9
-		overlay = preload("res://scripts/m28_flight_hud.gd").new()
+		var hud: String = {"floatplane": "m31_floatplane_hud", "bush": "m32_bush_hud", "": "m28_flight_hud"}[body]
+		overlay = load("res://scripts/%s.gd" % ("m31_helicopter_hud" if vehicle == "libelinha" else hud)).new()
 		return true
 	if rolling:
-		buggy = load("res://scripts/m28_buggy.gd").new()
+		buggy = load("res://scripts/%s.gd" % GROUND.get(body, "m28_buggy")).new()
 		add_child(buggy)
 		if not buggy.build(vehicle):
 			return false
 		buggy.terrain = terrain
 		buggy.dust = Color(world.look.dust as String)
-		# O hovercraft não deixa rodados.
-		if not buggy.spec.has("hover"):
+		# O hovercraft, os barcos e o andarilho não deixam rodados.
+		if not buggy.spec.has("hover") and buggy.spec.get("tracks", true):
 			tracks = preload("res://scripts/m28_tracks.gd").new()
 			add_child(tracks)
 			var half := Vector2(buggy.spec.track, buggy.spec.wheelbase) / 2.0
-			tracks.lay(terrain, [Vector2(-half.x, -half.y), Vector2(half.x, -half.y), Vector2(-half.x, half.y), Vector2(half.x, half.y)], buggy.spec.tyre)
+			if body in ["bike", "snowcat"]:
+				# O lugar registado é o centro de massa: os rastos ficam por baixo dele, no solo.
+				tracks.drop = buggy.spec.centre
+				tracks.churn = body == "snowcat"
+			tracks.lay(terrain, buggy.spec.get("lanes", [Vector2(-half.x, -half.y), Vector2(half.x, -half.y), Vector2(-half.x, half.y), Vector2(half.x, half.y)]), buggy.spec.tyre)
 			_tint_dust()
 		camera = preload("res://scripts/m28_buggy_camera.gd").new()
 		camera.spec = buggy.spec
 		camera.reset()
-		overlay = preload("res://scripts/m28_wheels_hud.gd").new()
+		if body != "":
+			camera.views[1] = VIEWS[body][0]
+			camera.views[2] = VIEWS[body][1]
+		overlay = load("res://scripts/%s.gd" % (GROUND[body] + "_hud" if GROUND.has(body) else "m28_wheels_hud")).new()
 		return true
 	rover = preload("res://scripts/m28_rover.gd").new()
 	if not rover.build(terrain):
@@ -365,6 +415,8 @@ func _start() -> void:
 		"terrain": terrain.sha, "scientific": false, "synthetic": synthetic}))
 	if synthetic:
 		var extra := ["missao"] if OS.get_cmdline_user_args().has("missao") else []
+		if OS.get_cmdline_user_args().has("lento"):
+			extra.append("lento")
 		if not extra.is_empty():
 			# O guião não espera pelo ecrã nem pelo passo real.
 			_send_after = 4000
@@ -379,7 +431,7 @@ func _start() -> void:
 		return
 	var setup := {"world": terrain.meta.name}
 	if flying:
-		setup.merge({"craft": vehicle, "scenario": scenario.start})
+		setup.merge({"plane" if body in ["floatplane", "bush"] else "craft": vehicle, "scenario": scenario.start})
 	elif rolling:
 		setup.buggy = vehicle
 	pipe.stdio.store_string(JSON.stringify(setup) + "\n")
@@ -539,6 +591,10 @@ func _send() -> void:
 	if flying:
 		# As teclas seguem a direção da câmara; o motor recebe leste e norte.
 		var push := Vector2(axis.x, axis.y).rotated(-camera.yaw).limit_length(1.0)
+		if body in ["floatplane", "bush"]:
+			# No avião, o manche é o do piloto: para a frente baixa o nariz, para o lado inclina a asa.
+			push = Vector2(axis.x, axis.y)
+			axis.w = -axis.w
 		command.merge({"lean": [roundi(push.x * 1000), roundi(push.y * 1000)], "lift": roundi(axis.z * 1000), "turn": roundi(axis.w * 1000),
 			"legs": legs, "exact": exact, "failure": failed, "wind": wind, "stop": mission.halt})
 		mission.halt = false
@@ -615,7 +671,7 @@ func _notification(what: int) -> void:
 
 
 func _zoom(way: float) -> void:
-	camera.zoom = clampf(camera.zoom * (1.0 + 0.1 * way), 0.35, 5.0) if flying else clampf(camera.zoom + 0.7 * way, 4.2, 40.0)
+	camera.zoom = clampf(camera.zoom * (1.0 + 0.1 * way), 0.35, 5.0) if flying else clampf(camera.zoom + 0.7 * way, 4.2 * minf(1.0, camera.spec.get("size", 1.0) if rolling else 1.0), 40.0)
 
 
 func _press(key: Key) -> void:
@@ -720,7 +776,7 @@ func _click(at: Vector2, append := false) -> void:
 ## Uma demonstração ou uma reprodução não respondem a destinos novos.
 func _cannot() -> void:
 	var kind_ := "Scripted demonstration" if timeline.meta.get("synthetic", false) else "Replay"
-	overlay.say(kind_ + ". It cannot respond to a new destination.", "Start a live session to %s there." % ("fly" if flying else "drive"), overlay.WARN)
+	overlay.say(kind_ + ". It cannot respond to a new destination.", "Start a live session to %s there." % mission.word("verb"), overlay.WARN)
 
 
 # --- Ciclo ---
@@ -963,7 +1019,9 @@ func _exercise_mission(tick: int) -> void:
 			if go:
 				_map_click(Vector2(14, -26))
 		2:
-			go = waited >= 4
+			if waited == 1:
+				_say("plano")
+			go = waited >= 5
 			if go:
 				_say("manual")
 				_snap("manual")
@@ -1066,6 +1124,8 @@ func _check() -> void:
 		show_state(0.016)
 		if rolling:
 			gaps.append_array(buggy.gaps(terrain, state))
+		elif flying and craft.has_method("gaps"):
+			gaps.append_array(craft.gaps(terrain, state))
 		if is_equal_approx(fmod(cursor, 37.0), 0.0):
 			seen[cursor] = _fingerprint()
 		cursor += 0.5

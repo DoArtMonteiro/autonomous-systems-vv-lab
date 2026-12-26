@@ -2,7 +2,7 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "VV Lab Studio (dev)",
   "mainBinaryName": "vv-studio",
-  "version": "0.29.0",
+  "version": "0.30.0",
   "identifier": "org.vvlab.devstudio",
   "build": {
     "frontendDist": "ui"
@@ -34,7 +34,7 @@
     "copyright": "Autonomous Systems V&V Lab contributors. Terms: licences/PROJECT.txt; third-party software and data: licences and environments/NOTICE.md",
     "category": "DeveloperTool",
     "shortDescription": "Deterministic simulation, fault injection and verification workbench",
-    "longDescription": "Configure ground-vehicle and rocket powered-landing missions, inject faults, compare controllers, inspect requirement and invariant verdicts judged on the true state, replay runs by recomputation and export evidence packages. Idealised research models; not flight or vehicle software.",
+    "longDescription": "Open, compare and analyse stored ground-vehicle and rocket runs, and play recreational vehicle simulations with the separately installed Horizonte module. New scientific runs and recomputation are suspended in this version. Idealised research models; not flight or vehicle software.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

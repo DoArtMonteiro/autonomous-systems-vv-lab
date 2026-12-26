@@ -25,12 +25,16 @@ func _drive(state: Dictionary) -> void:
 		# Nele, `tilt` é a abertura dos flapes.
 		if state.tilt > 0.6 and state.throttle < 0.03:
 			_word(Vector2(30, y - 102), "Belly first, flaps out", 16, GOOD)
-	elif state.get("tilt", 0.0) > 0.005:
+	elif _shows_tilt() and state.get("tilt", 0.0) > 0.005:
 		_word(Vector2(30, y - 102), "%s %.0f%% forward" % ["Fans" if host.engine_kind() == "airship" else "Nacelles", state.tilt * 100.0], 16, SOFT)
 	var tilt := rad_to_deg((state.attitude * Vector3.UP).angle_to(Vector3.UP))
 	_word(Vector2(190, y - 76), "Tilt %.0f°" % tilt, 16, WARN if tilt > 20.0 else TEXT)
 	_gauge(Rect2(30, y + 14, 130, 5), state.throttle, "Fans" if host.engine_kind() == "airship" else "Rotors" if host.craft.rotor else "Engine", TEXT)
-	_gauge(Rect2(180, y + 14, 130, 5), state.fuel, "Battery" if host.craft.rotor else "Fuel", WARN if state.fuel < 0.15 else TEXT)
+	_gauge(Rect2(180, y + 14, 130, 5), state.fuel, "Battery" if host.craft.electric else "Fuel", WARN if state.fuel < 0.15 else TEXT)
+
+
+func _shows_tilt() -> bool:
+	return true
 
 
 func _gauge(area: Rect2, share: float, label: String, tint: Color) -> void:
@@ -55,12 +59,12 @@ func _wheels(state: Dictionary) -> void:
 	draw_circle(centre, 12.0, TEXT, false, 2.0, true)
 	var x := centre.x + 92
 	var standing: int = state.feet.filter(func(f): return f in ["ground", "slide"]).size()
-	_word(Vector2(x, centre.y - 26), "Legs " + ("fixed" if host.craft.fixed else "open" if state.legs >= 1.0 else "stowed" if state.legs <= 0.0 else "moving"), 15, SOFT)
+	_word(Vector2(x, centre.y - 26), _limbs().all + " " + ("fixed" if host.craft.fixed else "open" if state.legs >= 1.0 else "stowed" if state.legs <= 0.0 else "moving"), 15, SOFT)
 	_word(Vector2(x, centre.y - 2), "Site slope %.0f°" % rad_to_deg(atan(state.slope)), 15, WARN if state.slope > 0.18 else SOFT)
 	var line := "No contact"
 	var tint_ := SOFT
 	if standing > 0:
-		line = "%d of 4 feet down" % standing
+		line = "%d of 4 %s down" % [standing, _limbs().ends]
 		if state.margin >= 0.0:
 			var spare := rad_to_deg(atan(state.margin))
 			line += ", %.0f° before tipping" % spare
@@ -68,6 +72,16 @@ func _wheels(state: Dictionary) -> void:
 	_word(Vector2(x, centre.y + 22), line, 15, tint_)
 	if state.wind != Vector2.ZERO:
 		_word(Vector2(x, centre.y + 46), "Wind %.0f m/s" % state.wind.length(), 15, SOFT)
+
+
+## Sem motor ou com impulso reduzido.
+func _failing() -> String:
+	return "Reduced thrust: 55%"
+
+
+## Como se chama o trem deste veículo.
+func _limbs() -> Dictionary:
+	return {"one": "Leg", "all": "Legs", "ends": "feet"}
 
 
 func _stroke() -> float:
@@ -78,17 +92,26 @@ func _stroke() -> float:
 const REPORT := 9.0
 
 
+## Lugar do relatório: ao centro, ou à direita do cabeçalho quando o nome é longo. Sem espaço antes do
+## mapa, desce para baixo dele.
+func _report_area(width: float, height: float) -> Rect2:
+	var left := maxf((size.x - width) / 2, _header_end() + 24)
+	if left + width <= _map_area().position.x - 16:
+		return Rect2(left, 24, width, height)
+	return Rect2((size.x - width) / 2, 250, width, height)
+
+
 ## Relatório do pouso, com o que o motor mediu desde a última descolagem.
 func _landing(state: Dictionary, down: Dictionary) -> void:
 	var broken: int = state.feet.count("broken")
 	var touch: Vector2 = down.touch
 	var title := "Soft landing" if touch.x < 1.5 else "Firm landing" if touch.x < 3.0 else "Hard landing"
 	if broken > 0:
-		title = "Landed with %d broken %s" % [broken, "leg" if broken == 1 else "legs"]
+		title = "Landed with %d broken %s" % [broken, (_limbs().one if broken == 1 else _limbs().all).to_lower()]
 	var tint: Color = WARN if broken > 0 or touch.x >= 3.0 else GOOD
 	var peak: Array = down.get("peak", [])
 	var measured: bool = peak.size() == 4 and peak.max() > 0.0
-	var area := Rect2(size.x / 2 - 245, 24, 490, 140 if measured else 92)
+	var area := _report_area(490, 140 if measured else 92)
 	draw_rect(area, PANEL)
 	draw_rect(Rect2(area.position, Vector2(area.size.x, 3)), tint)
 	var x := area.position.x + 20
@@ -107,7 +130,7 @@ func _landing(state: Dictionary, down: Dictionary) -> void:
 	_word(Vector2(x, y + 52), facts, 15, SOFT)
 	if not measured:
 		return
-	_word(Vector2(x, y + 90), "Leg travel used", 13, SOFT)
+	_word(Vector2(x, y + 90), _limbs().one + " travel used", 13, SOFT)
 	for i in 4:
 		# A mesma ordem do esquema das pernas: nordeste, noroeste, sudoeste, sudeste.
 		var share: float = clampf(peak[i] / _stroke(), 0.0, 1.0)
@@ -151,18 +174,19 @@ func _message(state: Dictionary) -> void:
 			_notice("Vehicle lost", _why(state) + again, BAD)
 			return
 	if state.cause == "fuel":
-		_notice("Battery empty" if host.craft.rotor else "Out of fuel",
-				"The fans stopped." if host.engine_kind() == "airship" else "The rotors stopped." if host.craft.rotor else "The engine went out.", BAD)
+		_notice("Battery empty" if host.craft.electric else "Out of fuel",
+				"The fans stopped." if host.engine_kind() == "airship" else "The rotors stopped." if host.craft.electric else "The engine went out.", BAD)
 	elif state.cause == "edge":
 		_notice("Edge of the area", "The autopilot is bringing it back.", WARN)
 	elif state.cause == "slide":
 		_notice("Sliding", "The feet cannot hold on this slope.", WARN)
 	elif state.cause == "hard":
 		_notice("Hard contact", "A leg broke.", BAD)
-	elif host.engine_kind() in ["flight", "rotor"] and -state.velocity.y > _safe(state) and state.height > 0.5:
+	elif host.engine_kind() in ["flight", "rotor"] and not (state.failed and host.timeline.unpowered) \
+			and -state.velocity.y > _safe(state) and state.height > 0.5:
 		_notice("Brake now", "The descent is too fast for this height.", BAD)
 	elif state.failed:
-		_word(Vector2(0, 74), "Reduced thrust: 55%" + (". F restores it" if host.live else ""), 20, WARN, HORIZONTAL_ALIGNMENT_CENTER, size.x)
+		_word(Vector2(0, 74), _failing() + (". F restores it" if host.live else ""), 20, WARN, HORIZONTAL_ALIGNMENT_CENTER, size.x)
 	elif not host.craft.fixed and state.legs < 0.05 and state.height < 45.0 and state.velocity.y < -0.5 and state.mode == "manual":
 		_notice("Legs stowed", "T opens them.", WARN)
 

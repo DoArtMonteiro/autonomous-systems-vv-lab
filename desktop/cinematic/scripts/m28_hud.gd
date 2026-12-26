@@ -3,6 +3,8 @@ extends "res://scripts/m25_hud.gd"
 
 const Quality := preload("res://scripts/m28_quality.gd")
 const Catalogue := preload("res://scripts/m28_catalogue.gd")
+## Até onde vão os instrumentos do canto inferior esquerdo, no veículo que mais ocupa.
+const INSTRUMENTS := 690.0
 ## Quem comanda, em cada modo.
 const IN_CONTROL := {
 	true: {"auto": "Autonomous: it flies, you point", "assist": "Assisted: you command speed, it keeps level", "manual": "Manual: you have direct control"},
@@ -10,6 +12,11 @@ const IN_CONTROL := {
 }
 
 var _said := {}
+
+
+## Quem comanda, em palavras.
+func _control() -> String:
+	return IN_CONTROL[host.flying][host.mode]
 
 
 ## Aviso breve. A duração conta em tempo de ecrã e não entra na sessão.
@@ -56,6 +63,8 @@ func _shade() -> ImageTexture:
 			var lift := maxf(1.0, 0.55 / maxf(crust.get_luminance(), 0.05))
 			var value := tone * light * lift * (0.72 + 0.45 * level)
 			image.set_pixel(i, j, Color(minf(value.r, 1.0), minf(value.g, 1.0), minf(value.b, 1.0)))
+			if terrain.meta.get("sea", false) and terrain.height(x, z) < 0.0:
+				image.set_pixel(i, j, Color("5b8f99").lerp(Color("2f5a6d"), smoothstep(0.0, 9.0, -terrain.height(x, z))))
 	# A água é plana e o relevo não a distingue.
 	for c in terrain.meta.get("water", []):
 		var a := (Vector2(c[0], -c[1]) / 1000.0 / span + Vector2(0.5, 0.5)) * MAP
@@ -105,7 +114,7 @@ func _header() -> void:
 		_plain(Vector2(x + 10, 108), str(names.keys().find(key) + 1), 12, Color("17120f99") if active else SOFT)
 		_plain(Vector2(x + 26, 109), names[key], 16, Color("17120f") if active else TEXT)
 		x += width + 4
-	_word(Vector2(30, 140), IN_CONTROL[host.flying][host.mode], 14, SOFT)
+	_word(Vector2(30, 140), _control(), 14, SOFT)
 	var y := 166.0
 	if host.course.active():
 		var over: bool = host.course.done(host.cursor) == host.course.targets.size()
@@ -119,7 +128,9 @@ func _header() -> void:
 ## Canto inferior direito, por cima da cronologia.
 func _mission_area(extra: bool) -> Rect2:
 	var tall := 108.0 if extra else 86.0
-	return Rect2(size.x - 396, size.y - 84 - tall, 366, tall)
+	# Numa janela estreita os instrumentos chegam aqui, e o painel fica por cima deles.
+	var low := 84.0 if size.x >= INSTRUMENTS + 396.0 else 176.0
+	return Rect2(size.x - 396, size.y - low - tall, 366, tall)
 
 
 func _mission(state: Dictionary) -> void:
@@ -158,7 +169,7 @@ func _goal(state: Dictionary) -> void:
 	for label in host.mission.labels:
 		var at: Vector2 = label.at
 		var gap := at.distance_to(here_)
-		var base := Vector3(at.x, host.terrain.height(at.x, at.y), at.y)
+		var base := Vector3(at.x, host.terrain.surface(at.x, at.y), at.y)
 		var far := camera.global_position.distance_to(base)
 		var top := base + Vector3.UP * maxf(label.lift, far * 0.028 * label.lift / 2.0)
 		# Com o alvo dentro do enquadramento, a etiqueta fica junto dele, mesmo que o cimo da haste saia.
@@ -255,16 +266,17 @@ func _interrupted() -> bool:
 	if host.live and not host.pipe.is_empty() and not host.paused:
 		var refusal: Dictionary = host.timeline.event(["refused"], host.cursor)
 		if not refusal.is_empty() and (host.cursor - refusal.tick) * host._tick < host.mission.REFUSAL:
-			var tank := "battery" if host.flying and host.craft.rotor else "tank"
+			var tank := "battery" if host.flying and host.craft.electric else "tank"
 			_notice("Refused: " + host.timeline.WHY[refusal.reason], {"steep": "The vehicle cannot rest there. Try a flatter spot.",
 					"range": "Land and let it refill, then click again. Or pick a closer place.", "water": "Pick dry ground near the shore.",
 					"far": "Too far even on a full %s. Get there in two hops." % tank,
-					"crowded": "Rocks, slopes or the edge are too close for its size."}[refusal.reason], host.mission.BAD)
+					"crowded": "There is no clear strip to land on, or no way to taxi there." if host.body == "bush" else "Land, rocks or the edge are too close for its size." if host.afloat() else "Rocks, slopes or the edge are too close for its size.",
+					"land": "Pick a spot on open water, away from the shore."}[refusal.reason], host.mission.BAD)
 			return true
 		# Cenário livre ainda sem destino: um convite calmo até ao primeiro clique.
 		if host.timeline.free and host.mission.target() == null and host.state.get("phase", "") in ["landed", "arrived", "cruise", "driver"] \
 				and absf(host.state.get("speed", 0.0)) < 0.3 and not host.timeline.asked(host.cursor):
-			_notice("Click anywhere to %s there" % ("fly" if host.flying else "drive"), "Shift + click adds more stops. H lists the controls.", TEXT)
+			_notice(("Click open water to %s there" if host.afloat() else "Click anywhere to %s there") % host.mission.word("verb"), "Shift + click adds more stops. H lists the controls.", TEXT)
 			return true
 	if host.live and host.pipe.is_empty():
 		_notice("Session ended", host.status + ". Enter starts again. Esc returns to the Studio.", WARN)
@@ -323,12 +335,16 @@ func _message(state: Dictionary) -> void:
 		_notice(note.title, note.body, note.get("tint", WARN))
 
 
+## Onde acaba o cabeçalho, da esquerda.
+func _header_end() -> float:
+	return 30.0 + maxf(340.0, font.get_string_size("%s in %s" % [Catalogue.entry("vehicles", host.vehicle).name,
+			Catalogue.entry("worlds", host.terrain.meta.name).name], HORIZONTAL_ALIGNMENT_LEFT, -1, 24).x)
+
+
 func _notice(title: String, body: String, tint: Color) -> void:
 	var width := maxf(font.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, 24).x, font.get_string_size(body, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x) + 44
 	# Numa janela estreita, um aviso largo desce para não tapar o cabeçalho.
-	var head := font.get_string_size("%s in %s" % [Catalogue.entry("vehicles", host.vehicle).name, Catalogue.entry("worlds", host.terrain.meta.name).name],
-			HORIZONTAL_ALIGNMENT_LEFT, -1, 24).x
-	var y := 74.0 if (size.x - width) / 2.0 > maxf(head, 340.0) + 40.0 else 250.0
+	var y := 74.0 if (size.x - width) / 2.0 > _header_end() + 10.0 else 250.0
 	draw_rect(Rect2((size.x - width) / 2, y - 34, width, 76 if body != "" else 48), PANEL)
 	_word(Vector2(0, y), title, 24, tint, HORIZONTAL_ALIGNMENT_CENTER, size.x)
 	_word(Vector2(0, y + 26), body, 16, TEXT, HORIZONTAL_ALIGNMENT_CENTER, size.x)
@@ -442,7 +458,7 @@ func _destinations() -> Array:
 func _guide() -> void:
 	var view := [["C", "Change camera"], ["Right button", "Orbit. The wheel changes the distance"], ["R", "Reset the camera"], ["Arrows, Q, E", "Move the free camera"],
 		["M", "Map"], ["L", "Day, low sun or night"], ["G", "Graphics"], ["I", "Telemetry"], ["F11", "Window or full screen"], ["Esc", "Back to the Studio"]]
-	var left := [["Drive" if not host.flying else "Fly", ""]] + _rows() + [["", ""], ["Destinations", ""]] + _destinations()
+	var left := [[host.mission.word("verb").capitalize(), ""]] + _rows() + [["", ""], ["Destinations", ""]] + _destinations()
 	if host.live:
 		view = [["Space", "Pause"], ["Enter", "Start the session again"]] + view
 	else:

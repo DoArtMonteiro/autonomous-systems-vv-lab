@@ -39,9 +39,9 @@ def installation(package):
         raise SystemExit("The module marker is a link. A module only runs as the Studio installs it.")
     if not marker.is_file():
         caches = Path("D:/Dev/BuildCache/vv-play")
-        root = caches / "m29"
+        root = caches / "m32"
         # Prefixo de cada pasta de gravações. As das fases anteriores só se leem.
-        shelves = {"": root / "recordings"} | {f"{old}/": caches / old / "recordings" for old in ("m28", "m27", "m26", "m25")}
+        shelves = {"": root / "recordings"} | {f"{old}/": caches / old / "recordings" for old in ("m31", "m29", "m28", "m27", "m26", "m25")}
         return dict(module=False, root=root, engine=root / "target/release/vv-horizon.exe", cache=root / "cache",
                     godot=Path("D:/vv-lab-tools/godot-4.7.2/bin") / GODOT_NAME,
                     models={k: (caches / "m25" if k == "rover" else root) / name for k, name in MODEL_NAMES.items()},
@@ -83,7 +83,9 @@ def owner_command(action, launcher):
     return f'cmd /c "{HERE.parent / launcher}"' if MODULE else f'python -B "{HERE / "horizonte28.py"}" {action}'
 
 
-APPROVE, PREPARE = owner_command("approve", "AprovarHorizonte29.cmd"), owner_command("prepare", "PrepararHorizonte29.cmd")
+# Os nomes dos comandos do módulo são os que o empacotador escreve (package_horizon.py).
+APPROVE, PREPARE = owner_command("approve", "AprovarHorizonte32.cmd"), owner_command("prepare", "PrepararHorizonte32.cmd")
+REVOKE = "RevogarHorizonte32.cmd"
 FAILURES = {4: "A vehicle or world file is missing or damaged.", 5: "This recording cannot be opened.",
             78: "The simulation window refused to start outside the development launcher."}
 # Dão ao Godot prioridade acima do normal, para a imagem não parar quando outros processos ocupam o computador.
@@ -107,11 +109,14 @@ def bound_files():
     for name in ("override.cfg", ".godot/extension_list.cfg"):
         if (scene / name).exists():
             raise ValueError(f"{name} altera o projeto Godot sem constar do perfil")
-    files = [HERE / "horizonte28.py", Path(preview.__file__), HERE / "studio/tests/godot_launch.py", HERE / "studio/tests/studio_launch.py",
+    files = [HERE / "horizonte28.py", Path(preview.__file__), Path(preview.__file__).with_name("preview_fleet.py"), HERE / "studio/tests/godot_launch.py", HERE / "studio/tests/studio_launch.py",
              scene / "project.godot", scene / "m28.tscn", scene / "catalogue28.json", scene / "assets/boot-splash.png", scene / "assets/stage.glb",
              scene / "terrain/travessia25.bin", *(scene / "scripts" / f"{n}.gd" for n in ("guard", "stage", "assets")),
              *(scene / "shaders" / f"{n}.gdshader" for n in ("plume", "heat_haze", "hull", "m25_sky", "m25_track", "m25_ground"))]
-    files += sorted((scene / "scripts").glob("m2[58]*.gd")) + sorted((scene / "shaders").glob("m28*.gdshader"))
+    for phase in ("m25", "m28", "m31", "m32"):
+        files += sorted((scene / "scripts").glob(phase + "*.gd"))
+    for phase in ("m28", "m31", "m32"):
+        files += sorted((scene / "shaders").glob(phase + "*.gdshader"))
     files += sorted(p for p in (scene / "terrain/m28").iterdir() if p.is_file())
     # As imagens de previews/ só servem o Studio e não entram na cena.
     files += sorted(p for p in (scene / "assets/m28").rglob("*") if p.is_file() and "previews" not in p.parts and p.suffix != ".import")
@@ -128,7 +133,7 @@ def bound_files():
 
 
 def manifest(expires):
-    return dict(id="m29-v1", expires=expires, exe=digest(ENGINE), godot=digest(GODOT), models={k: digest(v) for k, v in MODELS.items()},
+    return dict(id="m32-v1", expires=expires, exe=digest(ENGINE), godot=digest(GODOT), models={k: digest(v) for k, v in MODELS.items()},
                 files=bound_files(),
                 engine="vv-horizon, modelos recreativos de condução e voo, observações exatas",
                 choices=dict(vehicles=list(VEHICLES), worlds=WORLDS,
@@ -194,7 +199,7 @@ def approve():
         raise SystemExit(f"Perfil em falta, expirado ou alterado ({problem}).\nPrepara outro e volta a aprovar:\n  {PREPARE}")
     print(PROFILE.read_text("utf8"), "\n", fingerprint, sep="")
     print("Condução e voo locais, reutilizáveis até", time.ctime(json.loads(PROFILE.read_bytes())["expires"]))
-    print("15 minutos por sessão. Sem campanhas. Revogar em RevogarHorizonte29.cmd.")
+    print(f"15 minutos por sessão. Sem campanhas. Revogar em {REVOKE}.")
     phrase = "APROVAR " + fingerprint[:12]
     if input(f"Para aprovar, escreve {phrase}\n") != phrase:
         raise SystemExit("Sem aprovação.")

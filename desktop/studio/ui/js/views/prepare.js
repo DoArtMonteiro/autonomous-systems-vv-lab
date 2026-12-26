@@ -8,10 +8,12 @@ import { state, pref, setPref, visibleDomains, domainById, on, emit } from '../s
 import { toast, errorText, askName } from '../ui.js';
 import { faultText, conditionsName } from '../model.js';
 import { expectationGloss } from '../requirements.js';
-import { obtainRun, obtainRuns, offWhenSuspended, storedSet, suspended, suspendedNote } from '../runs.js';
+import { obtainRun, obtainRuns, storedSet, suspended, suspendedNote } from '../runs.js';
 
 const REQUEST_SCHEMA = 'vv-run-request.v1';
 const MAX_COMPARE = 8;
+// What a save means while the build may not run: the host, which is the simulator, is not asked.
+const SAVE_UNCHECKED = 'A scenario saved in this version is checked against the catalogue, not by the simulator, and it cannot be run in this version.';
 
 let root;
 let form = null; // {domain, scenario, controller, seed, faults:[{kind,magnitude,start,end}], params:{}, compare:Set}
@@ -261,6 +263,7 @@ function renderSide() {
   const mine = savedScenarios.filter((s) => s.requests.length && s.requests[0].domain === d.manifest.id);
   side.append(h('section', { 'aria-label': 'Saved scenarios' },
     h('h2', { class: 'pane-title' }, `Saved scenarios (${mine.length})`),
+    suspended() ? h('p', { class: 'small dim', id: 'save-unchecked' }, SAVE_UNCHECKED) : null,
     mine.length ? h('div', null, mine.map((s) => h('div', { class: 'saved-item' },
       h('div', { class: 'grow' }, h('div', { class: 'name', title: s.name }, s.name), h('div', { class: 'dim small mono' }, `${s.requests.length} request${s.requests.length > 1 ? 's' : ''} · ${s.created_utc.slice(0, 10)}`)),
       h('button', { type: 'button', class: 'btn btn-quiet', onclick: () => openSaved(s) }, 'Open'))))
@@ -509,8 +512,7 @@ function renderActions() {
   const n = form.compare.size + (form.compare.has(form.controller) ? 0 : 1);
   const cmpBtn = h('button', { type: 'button', class: ['btn', busy === 'compare' ? 'is-busy' : ''], id: 'compare-controllers', disabled: Boolean(busy) || hasErr || form.compare.size < 1 || n > MAX_COMPARE, title: suspended() ? 'Looks for the stored runs of the selected controllers with the same seed, faults and parameters' : 'Runs the selected controllers and the current one on the same seed, faults and parameters', onclick: () => compareControllers() },
     form.compare.size ? `Compare ${n} controllers` : 'Compare controllers');
-  // Saving asks the host to validate, so it waits for a build that may run.
-  const saveBtn = offWhenSuspended(h('button', { type: 'button', class: 'btn btn-quiet', disabled: Boolean(busy) || hasErr, onclick: () => saveScenario() }, 'Save scenario…'));
+  const saveBtn = h('button', { type: 'button', class: 'btn btn-quiet', disabled: Boolean(busy) || hasErr, title: suspended() ? SAVE_UNCHECKED : null, onclick: () => saveScenario() }, 'Save scenario…');
   const state = validated === 'ok' ? h('span', { class: 'valid-state ok' }, icon('check'), suspended() ? 'Within the limits of the model' : 'Accepted by the platform')
     : validated === 'pending' ? h('span', { class: 'valid-state dim' }, 'Checking…')
       : hasErr ? h('span', { class: 'valid-state bad' }, icon('warn'), 'Fix the marked fields') : h('span', { class: 'valid-state dim' }, '');
@@ -623,7 +625,7 @@ async function saveScenario() {
   if (!res) return;
   try {
     await api.saveScenario(res.name, res.notes, ctrls.map((c) => buildRequest(c)));
-    toast(`Saved scenario “${res.name}”.`, 'ok');
+    toast(suspended() ? `Saved scenario “${res.name}”. It was checked against the catalogue, not by the simulator, and it cannot be run in this version.` : `Saved scenario “${res.name}”.`, 'ok');
     emit('scenarios-changed');
   } catch (e) {
     toast(errorText(e), 'error');

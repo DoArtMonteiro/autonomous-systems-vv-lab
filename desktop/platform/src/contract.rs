@@ -23,6 +23,11 @@ pub const REPLAY_SCHEMA: &str = "vv-run-replay.v1";
 /// on every verdict and every number), but not byte for byte, so it is not plain `verified`.
 pub const REPLAY_VERIFIED_EARLIER_BUILD: &str = "verified_earlier_build";
 
+/// Status of an evidence package made by a build that may not run: the stored files passed the
+/// integrity checks that need no host and nothing was recomputed. It is not a verification, and no
+/// host and no replay reports it.
+pub const NOT_RECOMPUTED: &str = "not-recomputed";
+
 /// File a domain host writes into its run directory, next to its native artifacts.
 pub const RECORD_FILE: &str = "record.json";
 /// File the platform writes into a stored run directory; never produced or read by a host.

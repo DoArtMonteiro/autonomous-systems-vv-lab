@@ -34,7 +34,7 @@ PAGES = {
     "lab": ("lab", "Experiment with one change"), "prepare": ("lab", None), "settings": ("settings", None),
 }
 SIZES = ((1024, 640), (1440, 900), (1920, 1080))
-COMPUTE = {"run", "compare", "replay", "export_evidence", "cinematic_launch", "horizon_start", "horizon_replay"}
+COMPUTE = {"run", "compare", "replay", "cinematic_launch", "horizon_start", "horizon_replay"}
 SPY = """
 (() => {
   const core = window.__TAURI__.core, before = core.invoke;
@@ -345,7 +345,14 @@ def lookups(browser, shots, data, ok):
     expect(button).to_be_enabled()
     page.wait_for_timeout(500) # Mais do que a espera da validação, que antes voltava a desligar o botão.
     expect(button).to_be_enabled()
-    expect(page.get_by_role("button", name="Save scenario…")).to_be_disabled()
+    save = page.get_by_role("button", name="Save scenario…")
+    expect(save).to_be_enabled()
+    expect(page.locator("#save-unchecked")).to_contain_text("checked against the catalogue, not by the simulator")
+    expect(page.locator("#save-unchecked")).to_contain_text("cannot be run in this version")
+    save.click()
+    page.locator("#modal-root").get_by_role("button", name="Save", exact=True).click()
+    expect(page.locator(".toast").last).to_contain_text("not by the simulator, and it cannot be run in this version")
+    assert [c for c in page.evaluate("window.__calls") if c[0] == "save"], "nothing was saved"
     button.click()
     expect(page.locator("#view-prepare")).to_be_visible()
     expect(page.locator(".toast").last).to_contain_text("No run with these conditions is stored")
@@ -358,7 +365,26 @@ def lookups(browser, shots, data, ok):
     assert "validate" not in page.evaluate("window.__invoked")
     clean(page, errors)
     context.close()
-    ok("Configure opens the stored run with the chosen conditions, and says so when there is none")
+    ok("Configure saves a scenario saying what was not checked, opens the stored run with the chosen conditions, and says so when there is none")
+
+    context, page, errors = opened(browser, (1440, 900), data)
+    library(page, stored("a" * 16, base))
+    for run_id, packaged in (("a" * 16, True), ("included-guarded-gnss-5002", False)):
+        page.evaluate("(id) => import('/js/main.js').then((m) => m.navigate('run', { runId: id }))", run_id)
+        page.locator('#view-run [data-tab="prov"]').click()
+        export = page.locator('#view-run [data-action="export"]')
+        expect(export).to_have_text("Export without recomputing…")
+        expect(page.locator('#view-run [data-action="replay"]')).to_be_disabled()
+        if not packaged:
+            expect(export).to_be_disabled()
+            continue
+        expect(export).to_be_enabled()
+        export.click()
+        expect(page.locator("#view-run .export-out")).to_contain_text("not recomputed and not a verification")
+        page.screenshot(path=str(shots / "export-not-recomputed.png"))
+    clean(page, errors)
+    context.close()
+    ok("A library run is exported without recomputing and said to be so; an included recording is not exported")
 
     context, page, errors = opened(browser, (1440, 900), data)
     library(page, stored("a" * 16, base), stored("b" * 16, changed, "f" * 64))
@@ -586,9 +612,9 @@ def states(browser, shots, data, ok):
 
 def journeys(browser, shots, data, ok):
     context, page, errors = opened(browser, (1440, 900), data)
-    page.locator('[data-session="cross"]').click()
-    expect(play.radio(page, "Vehicle", "garca")).to_have_attribute("aria-checked", "true")
-    expect(play.radio(page, "World", "serra")).to_have_attribute("aria-checked", "true")
+    page.locator('[data-session="seaplane"]').click()
+    expect(play.radio(page, "Vehicle", "pelicano")).to_have_attribute("aria-checked", "true")
+    expect(play.radio(page, "World", "ilhas")).to_have_attribute("aria-checked", "true")
     ok("a session on Home opens Play with its whole setup and starts nothing")
 
     go(page, "missions")

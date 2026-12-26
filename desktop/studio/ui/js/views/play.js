@@ -9,7 +9,7 @@ import { h, replace, icon, prose } from '../dom.js';
 import { modal, toast, errorText } from '../ui.js';
 import { state } from '../store.js';
 import { kindChip } from '../kinds.js';
-import { byId, durationText, grouped, kindOf, outcomeText, resolve, scenariosOf, whenText, worldReason } from '../horizon-select.js';
+import { byId, durationText, grouped, modeText, outcomeText, resolve, scenariosOf, whenText, worldReason, youText } from '../horizon-select.js';
 
 const PRESETS = [['fluido', 'Smooth'], ['equilibrado', 'Balanced'], ['qualidade', 'Quality']];
 const ORIGIN_SHORT = { real: 'Real', inspired: 'Inspired', original: 'Fictional' };
@@ -280,7 +280,6 @@ function update() {
   const cat = data.catalogue;
   const vehicle = byId(cat.vehicles, choice.vehicle);
   const world = byId(cat.worlds, choice.world);
-  const kind = kindOf(cat, vehicle);
 
   check(els.vehicles, choice.vehicle);
   for (const b of els.worlds.querySelectorAll('[role="radio"]')) {
@@ -296,7 +295,7 @@ function update() {
   const list = scenariosOf(cat, vehicle);
   if (els.shown !== vehicle.id) {
     replace(els.scenarios, list.map((s) => radio('scenario', s.id, { class: 'chip-opt' }, s.name)));
-    heroFor(vehicle, kind);
+    heroFor(vehicle);
     aboutFor(vehicle);
     els.shown = vehicle.id;
     els.vehicles.querySelector(`[data-value="${vehicle.id}"]`).scrollIntoView({ block: 'nearest' });
@@ -309,17 +308,17 @@ function update() {
   const mode = byId(cat.modes, choice.mode);
   replace(els.worldLine, h('b', null, `${world.name}, ${world.place}.`), ` ${world.summary} `, h('span', { class: 'dim' }, world.kind === 'fictional' ? 'Fictional terrain.' : 'Illustrative terrain, not survey data.'));
   replace(els.scenarioLine, scenario ? scenario.summary : '');
-  replace(els.modeLine, mode ? mode[kind] : '', data.authorised ? null : h('span', { class: 'dim' }, ' Applies to live sessions.'));
+  replace(els.modeLine, modeText(cat, vehicle, mode), data.authorised ? null : h('span', { class: 'dim' }, ' Applies to live sessions.'));
   drawBar();
 }
 
-function heroFor(vehicle, kind) {
+function heroFor(vehicle) {
   const category = byId(data.catalogue.categories, vehicle.category);
   replace(els.hero,
     picture('vehicle', vehicle.id, vehicle.name, 'hero-pic'),
     h('div', { class: 'hero-text' },
       h('h1', null, vehicle.name),
-      h('p', { class: 'hero-kind' }, `${category ? category.name : vehicle.category}. ${kind === 'fly' ? 'You fly it.' : 'You drive it.'}`),
+      h('p', { class: 'hero-kind' }, `${category ? category.name : vehicle.category}. ${youText(data.catalogue, vehicle)}`),
       h('p', { class: 'hero-origin' }, originBadge(vehicle.origin, true), h('span', null, vehicle.origin_note)),
       h('button', { type: 'button', class: 'hero-more', onclick: () => {
         const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -385,7 +384,7 @@ function drawBar() {
 
   const approval = data.authorised ? null : h('div', { class: 'play-approval' },
     h('p', null, h('b', null, 'Live control is not authorised.'), ` ${discreet(data.authorisation)}`),
-    h('p', null, 'To drive or fly yourself, run ', h('code', null, discreet(data.approve_command)), ' in your own terminal. The Studio cannot approve it.'),
+    h('p', null, 'To take the controls yourself, run ', h('code', null, discreet(data.approve_command)), ' in your own terminal. The Studio cannot approve it.'),
     h('span', { class: 'play-approval-act' },
       h('button', { type: 'button', class: 'link', dataset: { act: 'copy' }, onclick: (e) => copy(e.currentTarget) }, 'Copy command'),
       h('button', { type: 'button', class: 'link', dataset: { act: 'check' }, disabled: !!reading, onclick: () => refresh() }, reading ? 'Checking…' : 'Check again')));
@@ -495,7 +494,7 @@ function recordingRow(r, close, away) {
   const cat = data.catalogue;
   const name = (list, id) => (byId(list, id) || {}).name || id || 'Unknown';
   const title = `${name(cat.vehicles, r.vehicle)} · ${name(cat.worlds, r.world)}`;
-  const earlier = /^m2[567]\//.exec(r.id);
+  const earlier = /^m(2[5-9]|31)\//.exec(r.id);
   const facts = [r.scenario && name(cat.scenarios, r.scenario), whenText(r.started), durationText(r.seconds), outcomeText(r.outcome)].filter(Boolean);
   return h('li', { class: ['rec', fresh.has(r.id) ? 'is-new' : ''], dataset: { recording: r.id } },
     picture('vehicle', r.vehicle || 'unknown', name(cat.vehicles, r.vehicle), 'rec-pic'),
@@ -538,7 +537,7 @@ export async function mountSessions(host) {
     replace(host,
       message ? h('p', { class: ['play-msg', running ? 'is-running' : 'is-error'], role: running ? 'status' : 'alert' }, running ? h('span', { class: 'pulse', 'aria-hidden': 'true' }) : icon('warn'), h('span', null, message)) : null,
       list.length ? h('ul', { class: 'recs' }, list.map((r) => recordingRow(r, () => {}, true)))
-        : h('p', { class: 'empty' }, 'No Play session is recorded yet. Every session you drive or fly yourself is kept here. Scripted demos are not.'),
+        : h('p', { class: 'empty' }, 'No Play session is recorded yet. Every session you control yourself is kept here. Scripted demos are not.'),
       list.length ? null : h('button', { type: 'button', class: 'btn btn-primary', onclick: () => navigate('play') }, 'Go to Play'));
   };
   onSessions = draw;

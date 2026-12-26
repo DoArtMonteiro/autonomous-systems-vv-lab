@@ -2,7 +2,7 @@ extends RefCounted
 ## Onde estão o motor, a cache, os modelos e as gravações. O lançador diz (VV28_*) e retira os
 ## valores herdados; sem ele, é a árvore de desenvolvimento.
 
-const DEV := "D:/Dev/BuildCache/vv-play/m29/"
+const DEV := "D:/Dev/BuildCache/vv-play/m32/"
 
 
 static func root() -> String:
@@ -36,6 +36,6 @@ static func shelves() -> Array:
 	if given is Array:
 		return given.map(func(p): return str(p).replace("\\", "/"))
 	var found: Array = [root() + "recordings", root() + "work"]
-	for old in ["m28", "m27", "m26", "m25"]:
+	for old in ["m31", "m29", "m28", "m27", "m26", "m25"]:
 		found.append("D:/Dev/BuildCache/vv-play/%s/recordings" % old)
 	return found

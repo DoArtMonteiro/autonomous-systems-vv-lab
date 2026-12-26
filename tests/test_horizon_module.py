@@ -20,7 +20,7 @@ import package_horizon as pack  # noqa: E402
 
 LAUNCHER = "desktop/horizonte28.py"
 CODE = (LAUNCHER, "desktop/studio/tests/godot_launch.py", "desktop/studio/tests/studio_launch.py",
-        "scripts/cinematic/m28/preview.py", "desktop/cinematic/catalogue28.json")
+        "scripts/cinematic/m28/preview.py", "scripts/cinematic/m28/preview_fleet.py", "desktop/cinematic/catalogue28.json")
 SHARED = ("godot_launch", "studio_launch", "preview")
 
 
@@ -98,9 +98,9 @@ class Relocation(unittest.TestCase):
                      *json.loads(places["VV28_SHELVES"])]
             self.assertTrue(all(Path(p).is_relative_to(package) or Path(p).is_relative_to(data) for p in given), given)
             self.assertTrue(set(places) <= set(app["VARIABLES"]), "inherited values must be dropped")
-            self.assertEqual(app["APPROVE"], f'cmd /c "{package / "AprovarHorizonte29.cmd"}"')
-            self.assertEqual(app["PREPARE"], f'cmd /c "{package / "PrepararHorizonte29.cmd"}"')
-            self.assertTrue({"AprovarHorizonte29.cmd", "PrepararHorizonte29.cmd"} <= set(pack.COMMANDS))
+            self.assertEqual(app["APPROVE"], f'cmd /c "{package / "AprovarHorizonte32.cmd"}"')
+            self.assertEqual(app["PREPARE"], f'cmd /c "{package / "PrepararHorizonte32.cmd"}"')
+            self.assertTrue({"AprovarHorizonte32.cmd", "PrepararHorizonte32.cmd"} <= set(pack.COMMANDS))
             state = app["state"]()
             self.assertEqual((state["authorised"], state["approve_command"], state["recordings"]), (False, app["PREPARE"], []))
             for name in ("m28/a.jsonl", "../a.jsonl", "a.txt"):
@@ -113,7 +113,7 @@ class Relocation(unittest.TestCase):
             app["prepare"]()
             record = put(app["RECORDS"], "2026-01-01T00-00-00.jsonl", b"{}")
             bound = app["manifest"](int(time.time()) + 3600)
-            self.assertEqual(bound["id"], "m29-v1")
+            self.assertEqual(bound["id"], "m32-v1")
             self.assertTrue({"python/python.exe", "python/python314.zip", LAUNCHER, "desktop/cinematic/project.godot"} <= set(bound["files"]))
             self.assertEqual(sum(name.startswith("cache/") for name in bound["files"]), 6)
             app["PROFILE"].write_text(json.dumps(bound), "utf-8")
@@ -163,13 +163,13 @@ class Relocation(unittest.TestCase):
             self.skipTest("this account cannot create symbolic links (Windows error 1314); the file link is not exercised")
         self.refused_with_marker(package)
 
-    def test_the_repository_uses_m29_and_only_reads_the_older_shelves(self):
+    def test_the_repository_uses_m32_and_only_reads_the_older_shelves(self):
         with launcher(REPO / LAUNCHER) as app:
             self.assertFalse(app["MODULE"])
-            self.assertEqual(app["ROOT"].name, "m29")
-            self.assertEqual(app["ENGINE"].parts[-4:], ("m29", "target", "release", "vv-horizon.exe"))
+            self.assertEqual(app["ROOT"].name, "m32")
+            self.assertEqual(app["ENGINE"].parts[-4:], ("m32", "target", "release", "vv-horizon.exe"))
             self.assertEqual({k: v.parent.name for k, v in app["SHELVES"].items()},
-                             {"": "m29", "m28/": "m28", "m27/": "m27", "m26/": "m26", "m25/": "m25"})
+                             {"": "m32", "m31/": "m31", "m29/": "m29", "m28/": "m28", "m27/": "m27", "m26/": "m26", "m25/": "m25"})
             for key in ("PROFILE", "APPROVAL", "RECORDS", "TOKENS", "SETTINGS", "LAST", "CACHE"):
                 self.assertNotIn("m28", app[key].parts)
             self.assertEqual(app["recording"]("m28/a.jsonl").parent, app["SHELVES"]["m28/"])
@@ -197,7 +197,7 @@ class Packaging(unittest.TestCase):
         self.assertEqual(pack.problems("godot/Godot.exe", rb"C:\Users\upstream\x"), [], "published binaries stay as published")
 
     def test_paths_of_the_development_computer_are_refused(self):
-        data = b'const CACHE := "D:/Dev/BuildCache/vv-play/m29/cache/"'
+        data = b'const CACHE := "D:/Dev/BuildCache/vv-play/m31/cache/"'
         self.assertTrue(pack.problems("desktop/cinematic/scripts/m28_world.gd", data))
         self.assertTrue(pack.problems("desktop/cinematic/scripts/m28_world.gd", rb"D:\vv-lab-tools\godot"))
         for name in pack.DEVELOPMENT_PATHS_ALLOWED:
@@ -264,9 +264,9 @@ class Packaging(unittest.TestCase):
                 pack.LIBRARY_TEXTS, pack.RUST_TEXTS = original
 
     def test_the_engine_needs_no_runtime_and_knows_the_module(self):
-        good = b"MZ\x00vv-horizon-module.json\x00D:/Dev/BuildCache/vv-play/m29\x00KERNEL32.dll"
+        good = b"MZ\x00vv-horizon-module.json\x00D:/Dev/BuildCache/vv-play/m32\x00KERNEL32.dll"
         self.assertEqual(pack.problems(pack.ENGINE_NAME, good), [])
-        for data, why in ((b"MZ\x00D:/Dev/BuildCache/vv-play/m29", "development folder"),
+        for data, why in ((b"MZ\x00D:/Dev/BuildCache/vv-play/m32", "development folder"),
                           (good + b"\x00VCRUNTIME140.dll", "runtime"),
                           (good + b"\x00api-ms-win-crt-heap-l1-1-0.dll", "runtime"),
                           (good + b"\x00D:/Dev/Worktrees/x", "development computer")):

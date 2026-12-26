@@ -57,9 +57,13 @@ func follow(craft: Node3D, state: Dictionary, keys: Vector3, dt: float) -> void:
 		2:
 			var out := Vector3(sun.x, 0.0, sun.z).normalized().rotated(Vector3.UP, 0.62)
 			var eye: Vector3 = base + out * (spec.foot * 2.3 + 1.5) + Vector3.UP * (0.8 + size * 0.03 - spec.drop)
-			eye.y = maxf(eye.y, terrain.height(eye.x, eye.z) + 0.55)
+			eye.y = maxf(eye.y, terrain.surface(eye.x, eye.z) + 0.55)
 			_glide(eye, base + Vector3.UP * (size * 0.05 - spec.drop * 0.4), 14.0, dt, instant)
 			fov = 54
+		3 when spec.has("seat"):
+			position = base + craft.basis * (spec.seat as Vector3)
+			look_at(position + craft.basis * Vector3(0.0, -0.08, -1.0), craft.basis.y)
+			fov = 74
 		3:
 			var out := craft.basis * Vector3(0.0, 0.0, 1.0)
 			position = base + craft.basis.y * size * 0.42 + out * (spec.radius + 0.35 + size * 0.02)
@@ -81,9 +85,9 @@ func follow(craft: Node3D, state: Dictionary, keys: Vector3, dt: float) -> void:
 			var eye := _focus + Vector3(-sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch)) * radius
 			for i in 5:
 				var p := eye.lerp(_focus, i / 6.0)
-				eye.y = maxf(eye.y, eye.y + (terrain.height(p.x, p.z) + minf(1.2, 0.3 + size * 0.3) - p.y) * (1.0 + i / 6.0))
+				eye.y = maxf(eye.y, eye.y + (terrain.surface(p.x, p.z) + minf(1.2, 0.3 + size * 0.3) - p.y) * (1.0 + i / 6.0))
 			_glide(eye, _focus, 10.0, dt, instant)
-			position.y = maxf(position.y, terrain.height(position.x, position.z) + 0.35)
+			position.y = maxf(position.y, terrain.surface(position.x, position.z) + 0.35)
 			fov = 50
 
 
@@ -96,7 +100,7 @@ func _watch(middle: Vector3, state: Dictionary, dt: float) -> Vector2:
 	var seen := _spot.is_finite() and _post.distance_to(middle) < 160.0
 	for i in range(1, 12):
 		var p := _post.lerp(middle, i / 12.0)
-		seen = seen and p.y > terrain.height(p.x, p.z)
+		seen = seen and p.y > terrain.surface(p.x, p.z)
 	_hidden = 0.0 if seen else _hidden + dt
 	if _spot.is_finite() and _hidden < 0.8:
 		return _spot
@@ -108,7 +112,7 @@ func _watch(middle: Vector3, state: Dictionary, dt: float) -> Vector2:
 func _choose_post(size: float) -> Vector3:
 	var best := Vector3.ZERO
 	var most := -INF
-	var ground := Vector3(_spot.x, terrain.height(_spot.x, _spot.y), _spot.y)
+	var ground := Vector3(_spot.x, terrain.surface(_spot.x, _spot.y), _spot.y)
 	var away: float = size * 1.5 + spec.foot * 2.0 + minf(6.0, 1.5 + size)
 	var bright := atan2(sun.x, sun.z)
 	for k in 16:
@@ -117,14 +121,14 @@ func _choose_post(size: float) -> Vector3:
 			var at := ground + Vector3(sin(angle), 0.0, cos(angle)) * away
 			if maxf(absf(at.x), absf(at.z)) > terrain.half - 3.0:
 				continue
-			at.y = terrain.height(at.x, at.z) + lift
+			at.y = terrain.surface(at.x, at.z) + lift
 			var clear := INF
 			for side in [-1.0, 0.0, 1.0]:
 				var target: Vector3 = ground + Vector3(cos(angle), 0.0, -sin(angle)) * side * spec.foot
-				target.y = terrain.height(target.x, target.z) + 0.6
+				target.y = terrain.surface(target.x, target.z) + 0.6
 				for i in range(0, 12):
 					var p := at.lerp(target, i / 12.0)
-					clear = minf(clear, p.y - terrain.height(p.x, p.z))
+					clear = minf(clear, p.y - terrain.surface(p.x, p.z))
 			var line := Vector2(ground.x - at.x, ground.z - at.z)
 			for stone in terrain.stones:
 				var gap := Vector2(stone.position.x - at.x, stone.position.z - at.z)

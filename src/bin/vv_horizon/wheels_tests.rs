@@ -1,6 +1,8 @@
 //! Testes da condução de quatro rodas e do catálogo. Não iniciam sessões.
 use super::flight::{Craft, Flight, Scenario};
+use super::plane::{Plane, Seaplane};
 use super::session::Mode;
+use super::tests::parallel;
 use super::vector::{Q, V};
 use super::wheels::{Buggies, Buggy, Cause, Command, Frame, Phase};
 use super::{WORLDS, world};
@@ -44,17 +46,6 @@ fn drive(name: &str, kind: Buggy, goal: Option<[i32; 2]>) -> (Frame, i64, u32, u
         }
     }
     (vehicle.frame(), top, airborne, tipped)
-}
-
-fn parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    let work = &work;
-    std::thread::scope(|scope| {
-        let jobs: Vec<_> = items
-            .iter()
-            .map(|item| scope.spawn(move || work(item)))
-            .collect();
-        jobs.into_iter().map(|job| job.join().unwrap()).collect()
-    })
 }
 
 #[test]
@@ -252,6 +243,10 @@ fn refuses_commands_out_of_range() {
     }
 }
 
+fn plane_of(vehicle: &serde_json::Value) -> Plane {
+    serde_json::from_value(vehicle["id"].clone()).unwrap()
+}
+
 /// O catálogo é o que a interface oferece. Tem de coincidir com o que o motor aceita.
 #[test]
 fn the_catalogue_offers_exactly_what_the_engine_accepts() {
@@ -273,12 +268,37 @@ fn the_catalogue_offers_exactly_what_the_engine_accepts() {
                     let kind = serde_json::from_value::<Buggy>(vehicle["id"].clone()).unwrap();
                     Buggies::open(data, kind).is_ok()
                 }
+                "plane" => Seaplane::open(data, plane_of(&vehicle), Scenario::Salto).is_ok(),
                 _ => {
                     let craft = serde_json::from_value::<Craft>(vehicle["id"].clone()).unwrap();
                     Flight::open(data, craft, Scenario::Salto).is_ok()
                 }
             };
             assert_eq!(offered, accepted, "{} em {name}", vehicle["id"]);
+            // Nos veículos do M31, também cada cenário e o motivo da recusa.
+            let refusal = match vehicle["id"].as_str().unwrap() {
+                "pelicano" | "cegonha" => {
+                    Seaplane::open(data, plane_of(&vehicle), Scenario::Livre).err()
+                }
+                "libelinha" => Flight::open(data, Craft::Libelinha, Scenario::Livre).err(),
+                "roaz" => Buggies::open(data, Buggy::Roaz).err(),
+                "garajau" => Buggies::open(data, Buggy::Garajau).err(),
+                _ => continue,
+            };
+            assert_eq!(vehicle["unavailable"][name].as_str(), refusal, "{name}");
+            if offered && kind != "wheels" {
+                for id in vehicle["scenarios"].as_array().unwrap() {
+                    let entry = list("scenarios");
+                    let entry = entry.iter().find(|s| s["id"] == *id).unwrap();
+                    let start: Scenario = serde_json::from_value(entry["start"].clone()).unwrap();
+                    let opened = if kind == "plane" {
+                        Seaplane::open(data, plane_of(&vehicle), start).err()
+                    } else {
+                        Flight::open(data, Craft::Libelinha, start).err()
+                    };
+                    assert_eq!(opened, None, "{} {id} em {name}", vehicle["id"]);
+                }
+            }
         }
     }
 }

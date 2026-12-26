@@ -3,7 +3,7 @@ extends "res://scripts/m28_timeline.gd"
 
 const FLIGHT_STEPS := 18000
 const FLIGHT_TICK := 0.05
-const FLIGHT_PHASES := ["pilot", "ascent", "transit", "final", "landed", "tipped", "lost"]
+const FLIGHT_PHASES := ["pilot", "ascent", "transit", "final", "landed", "tipped", "lost", "taxi"]
 const FLIGHT_CAUSES := ["none", "failure", "fuel", "hard", "slide", "edge", "water"]
 const FEET := ["stowed", "air", "ground", "slide", "broken"]
 const LISTS := {"place": [3, 1500000], "attitude": [4, 1000100], "velocity": [3, 400000], "spin": [3, 60000],
@@ -13,6 +13,12 @@ const SCALARS := {"throttle": 1000, "fuel": 1000, "legs": 1000, "height": 150000
 
 ## Voou desde o último pouso.
 var _aloft := false
+## Hidroavião: toca e assenta na água, sem pernas.
+var floats := false
+## Avião que rola até ao destino depois de pousar.
+var taxis := false
+## A falha para o motor por completo, em vez de reduzir o impulso.
+var unpowered := false
 
 
 func steps() -> int:
@@ -31,17 +37,18 @@ func _extra(raw: Dictionary) -> Variant:
 	# Campos do M29, com o mesmo critério: ausentes, ficam neutros.
 	var detour = raw.get("detour")
 	var halted = raw.get("halted", false)
+	var planning = raw.get("planning", false)
 	var peak = raw.get("peak", [0, 0, 0, 0])
 	var lean = raw.get("lean", 0)
 	var struck = raw.get("struck", 0)
-	if detour != null and not _list(detour, 2, 1500000) or typeof(halted) != TYPE_BOOL or not _list(peak, 4, 100000) \
+	if detour != null and not _list(detour, 2, 1500000) or typeof(halted) != TYPE_BOOL or typeof(planning) != TYPE_BOOL or not _list(peak, 4, 100000) \
 			or not _whole(lean, 100000) or not _whole(struck, 400000):
 		return null
 	var travel: Array[float] = []
 	for value in peak:
 		travel.append(value / 1000.0)
 	return {"verdict": verdict, "pending": pending, "need": need / 1000.0, "tilt": tilt / 1000.0,
-		"detour": null if detour == null else Vector2(detour[0], -detour[1]) / 1000.0, "halted": halted,
+		"detour": null if detour == null else Vector2(detour[0], -detour[1]) / 1000.0, "halted": halted, "planning": planning,
 		"peak": travel, "lean": lean / 1000.0, "struck": struck / 1000.0}
 
 
@@ -98,8 +105,14 @@ func _aim(state: Dictionary) -> Dictionary:
 
 
 func append(frame: Dictionary) -> void:
+	# Distância rolada com rodas no solo, para as rodas desenhadas rodarem o mesmo ao rever.
+	var roll: float = 0.0 if frames.is_empty() else frames.back().roll
+	if _count(frame, ["ground", "slide"]) > 0:
+		roll += (frame.attitude * Vector3.FORWARD).dot(frame.velocity) * FLIGHT_TICK
+	frame.roll = roll
 	var up: bool = frame.height > 0.6 and _count(frame, ["ground", "slide"]) == 0
-	var landed: bool = _aloft and frame.phase == "landed"
+	# Um avião que ainda vai rolar até ao destino não acabou de pousar, mesmo que pare um instante.
+	var landed: bool = _aloft and frame.phase == "landed" and not (taxis and frame.get("pending", false) and not frame.failed)
 	var took_off := up and not _aloft and not frames.is_empty()
 	_aloft = (_aloft or up) and not landed
 	if frames.is_empty():
@@ -108,9 +121,9 @@ func append(frame: Dictionary) -> void:
 		var before: Dictionary = frames.back()
 		var labels := _common(before, frame)
 		if before.failed != frame.failed:
-			labels.append("Thrust reduced" if frame.failed else "Thrust restored")
+			labels.append(("Engine out" if unpowered else "Thrust reduced") if frame.failed else "Engine restored" if unpowered else "Thrust restored")
 		if _count(before, ["ground", "slide"]) == 0 and _count(frame, ["ground", "slide"]) > 0:
-			labels.append("Touchdown")
+			labels.append("On the water" if floats else "Touchdown")
 		if _count(before, ["broken"]) < _count(frame, ["broken"]):
 			labels.append("Leg broken")
 		if took_off:
@@ -119,13 +132,13 @@ func append(frame: Dictionary) -> void:
 		if landed:
 			events.append({"tick": frames.size(), "kind": "landed", "miss": Vector2(frame.x, frame.z).distance_to(frame.site), "touch": frame.touch,
 				"peak": frame.get("peak", []), "lean": frame.get("lean", 0.0), "slope": frame.slope, "margin": frame.margin})
-			labels.append("Landed")
+			labels.append("Moored" if floats else "Landed")
 		if not before.get("halted", false) and frame.get("halted", false):
 			labels.append("Destination dropped")
 		if before.get("detour") == null and frame.get("detour") != null:
 			labels.append("Diverting")
 		if before.phase != frame.phase and frame.phase in ["tipped", "lost"]:
-			labels.append("Tipped over" if frame.phase == "tipped" else "Came down in the water" if frame.cause == "water" else "Vehicle lost")
+			labels.append("Capsized" if floats and frame.phase == "tipped" else "Tipped over" if frame.phase == "tipped" else "Came down in the water" if frame.cause == "water" else "Vehicle lost")
 		if not labels.is_empty():
 			marks[frames.size()] = "  ·  ".join(labels)
 	frames.append(frame)
@@ -155,7 +168,7 @@ func at(cursor: float) -> Dictionary:
 	mixed.position = (2 * v - 3 * u + 1) * a.position + (v - 2 * u + t) * FLIGHT_TICK * a.velocity \
 		+ (3 * u - 2 * v) * b.position + (v - u) * FLIGHT_TICK * b.velocity
 	mixed.attitude = a.attitude.slerp(b.attitude, t)
-	for field in ["velocity", "spin", "throttle", "gimbal", "fuel", "legs", "height", "wind", "tilt"]:
+	for field in ["velocity", "spin", "throttle", "gimbal", "fuel", "legs", "height", "wind", "tilt", "roll"]:
 		mixed[field] = lerp(a[field], b[field], t)
 	var stroke: Array[float] = []
 	for i in 4:

@@ -6,6 +6,11 @@ use super::terrain::Terrain;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
+/// Procura sobre custos já calculados, para quem não pode prender um passo.
+#[allow(dead_code)]
+#[path = "mesh.rs"]
+pub mod mesh;
+
 const CELL: i64 = 2_000_000;
 /// Distância do ponto a seguir, medida ao longo da rota.
 const CARROT: i64 = 9_000_000;
@@ -34,6 +39,8 @@ pub struct Route {
     pub complete: bool,
     /// Tolerância adicional na chegada, quando a rota não acaba no destino pedido.
     pub slack: i64,
+    /// Afastamento a partir do qual a rota deixa de servir. Quem bolina precisa de mais.
+    pub stray: i64,
     /// Troço já percorrido.
     passed: usize,
 }
@@ -43,51 +50,74 @@ struct Grid<'a> {
     half: i64,
     size: i64,
     /// Folga insuficiente ou fora da área.
-    closed: Vec<bool>,
+    closed: &'a [bool],
 }
 
-impl<'a> Grid<'a> {
-    fn new(terrain: &'a Terrain) -> Self {
-        let half = (terrain.limit - CELL / 2) / CELL;
-        let size = 2 * half + 1;
-        let mut closed = vec![false; (size * size) as usize];
-        let reach = BERTH + CELL / 4;
-        for stone in &terrain.stones {
-            let span = (stone.radius + reach) / CELL + 1;
-            let (cx, cy) = (stone.x / CELL, stone.y / CELL);
-            for j in cy - span..=cy + span {
-                for i in cx - span..=cx + span {
-                    let inside = i.abs() <= half && j.abs() <= half;
-                    if inside
-                        && hypot(i * CELL - stone.x, j * CELL - stone.y) < stone.radius + reach
-                    {
-                        closed[((j + half) * size + i + half) as usize] = true;
-                    }
+/// Células sem folga de um mundo, para quem pede muitas rotas. `blocked` junta outros obstáculos,
+/// dados o centro da célula em micrómetros.
+#[allow(dead_code)]
+pub fn barred(terrain: &Terrain, blocked: impl Fn((i64, i64)) -> bool) -> Vec<bool> {
+    let mut closed = closed(terrain);
+    let half = (terrain.limit - CELL / 2) / CELL;
+    let size = 2 * half + 1;
+    for (index, cell) in closed.iter_mut().enumerate() {
+        let index = index as i64;
+        *cell = *cell || blocked(((index % size - half) * CELL, (index / size - half) * CELL));
+    }
+    closed
+}
+
+fn closed(terrain: &Terrain) -> Vec<bool> {
+    let half = (terrain.limit - CELL / 2) / CELL;
+    let size = 2 * half + 1;
+    let mut closed = vec![false; (size * size) as usize];
+    let reach = BERTH + CELL / 4;
+    for stone in &terrain.stones {
+        let span = (stone.radius + reach) / CELL + 1;
+        let (cx, cy) = (stone.x / CELL, stone.y / CELL);
+        for j in cy - span..=cy + span {
+            for i in cx - span..=cx + span {
+                let inside = i.abs() <= half && j.abs() <= half;
+                if inside && hypot(i * CELL - stone.x, j * CELL - stone.y) < stone.radius + reach {
+                    closed[((j + half) * size + i + half) as usize] = true;
                 }
             }
-        }
-        for [ax, ay, bx, by, radius] in &terrain.water {
-            let span = radius * 1000 + reach;
-            let cells = |a: i64, b: i64| {
-                let low = (a.min(b) * 1000 - span) / CELL - 1;
-                let high = (a.max(b) * 1000 + span) / CELL + 1;
-                low.max(-half)..=high.min(half)
-            };
-            for j in cells(*ay, *by) {
-                for i in cells(*ax, *bx) {
-                    let index = ((j + half) * size + i + half) as usize;
-                    closed[index] = closed[index] || terrain.shore(i * CELL, j * CELL) < reach;
-                }
-            }
-        }
-        Self {
-            terrain,
-            half,
-            size,
-            closed,
         }
     }
+    if terrain.open_sea() || terrain.afloat {
+        for j in -half..=half {
+            for i in -half..=half {
+                let shore = terrain.shore(i * CELL, j * CELL);
+                let room = if terrain.afloat { -shore } else { shore };
+                let index = ((j + half) * size + i + half) as usize;
+                closed[index] = closed[index] || room < reach;
+            }
+        }
+    }
+    // A água em cápsulas só fecha as células que toca.
+    let water = if terrain.afloat {
+        &[][..]
+    } else {
+        &terrain.water
+    };
+    for [ax, ay, bx, by, radius] in water {
+        let span = radius * 1000 + reach;
+        let cells = |a: i64, b: i64| {
+            let low = (a.min(b) * 1000 - span) / CELL - 1;
+            let high = (a.max(b) * 1000 + span) / CELL + 1;
+            low.max(-half)..=high.min(half)
+        };
+        for j in cells(*ay, *by) {
+            for i in cells(*ax, *bx) {
+                let index = ((j + half) * size + i + half) as usize;
+                closed[index] = closed[index] || terrain.shore(i * CELL, j * CELL) < reach;
+            }
+        }
+    }
+    closed
+}
 
+impl Grid<'_> {
     fn index(&self, (x, y): (i64, i64)) -> usize {
         let cell = |v: i64| ((v + v.signum() * CELL / 2) / CELL).clamp(-self.half, self.half);
         ((cell(y) + self.half) * self.size + cell(x) + self.half) as usize
@@ -126,7 +156,23 @@ impl<'a> Grid<'a> {
 
 impl Route {
     pub fn plan(terrain: &Terrain, from: (i64, i64), goal: (i64, i64)) -> Self {
-        let grid = Grid::new(terrain);
+        Self::plan_within(terrain, &closed(terrain), from, goal)
+    }
+
+    /// Como `plan`, com as células sem folga já calculadas por `barred`.
+    pub fn plan_within(
+        terrain: &Terrain,
+        barred: &[bool],
+        from: (i64, i64),
+        goal: (i64, i64),
+    ) -> Self {
+        let half = (terrain.limit - CELL / 2) / CELL;
+        let grid = Grid {
+            terrain,
+            half,
+            size: 2 * half + 1,
+            closed: barred,
+        };
         let (start, end) = (grid.index(from), grid.index(goal));
         let gap = |index: usize| {
             let (x, y) = grid.place(index);
@@ -174,6 +220,7 @@ impl Route {
             points: smooth(points),
             complete,
             slack: if exact { 0 } else { SLACK },
+            stray: STRAY,
             passed: 0,
         }
     }
@@ -198,7 +245,7 @@ impl Route {
         let away = |p: (i64, i64)| hypot(p.0 - place.0, p.1 - place.1);
         let window = self.passed..self.points.len().min(self.passed + 12);
         let near = window.min_by_key(|i| away(self.points[*i]))?;
-        if away(self.points[near]) > STRAY {
+        if away(self.points[near]) > self.stray {
             return None;
         }
         self.passed = near;
